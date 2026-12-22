@@ -1,0 +1,19 @@
+# Build artifacts
+build/
+DerivedData/
+DerivedData-*/
+*.dmg
+*.xcuserstate
+*.xcuserdatad/
+xcuserdata/
+
+# macOS
+.DS_Store
+
+# SwiftPM (if ever used)
+.build/
+.swiftpm/
+
+# Logs / temp
+*.log
+tmp/
