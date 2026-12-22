@@ -10,5 +10,6 @@ func allTests() -> [TestCase] {
     tests += ConfigParseTests.all
     tests += ConfigReloadTests.all
     tests += ConfigFirstRunTests.all
+    tests += ResampleTests.all
     return tests
 }

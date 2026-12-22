@@ -1,0 +1,102 @@
+import CoreAudio
+import Foundation
+
+enum CoreAudioProperty {
+    static func address(
+        _ selector: AudioObjectPropertySelector,
+        scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal,
+        element: AudioObjectPropertyElement = kAudioObjectPropertyElementMain
+    ) -> AudioObjectPropertyAddress {
+        AudioObjectPropertyAddress(mSelector: selector, mScope: scope, mElement: element)
+    }
+
+    static func get<T>(_ objectID: AudioObjectID, _ address: AudioObjectPropertyAddress, initial: T) -> T? {
+        var addr = address
+        var value = initial
+        var size = UInt32(MemoryLayout<T>.size)
+        let status = withUnsafeMutablePointer(to: &value) { pointer in
+            AudioObjectGetPropertyData(objectID, &addr, 0, nil, &size, UnsafeMutableRawPointer(pointer))
+        }
+        return status == noErr ? value : nil
+    }
+
+    static func getString(_ objectID: AudioObjectID, _ address: AudioObjectPropertyAddress) -> String? {
+        var addr = address
+        var value: CFString? = nil
+        var size = UInt32(MemoryLayout<CFString?>.size)
+        let status = withUnsafeMutablePointer(to: &value) { pointer in
+            AudioObjectGetPropertyData(objectID, &addr, 0, nil, &size, UnsafeMutableRawPointer(pointer))
+        }
+        guard status == noErr, let value else { return nil }
+        return value as String
+    }
+
+    static func getArray<T>(_ objectID: AudioObjectID, _ address: AudioObjectPropertyAddress, of type: T.Type) -> [T] {
+        var addr = address
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(objectID, &addr, 0, nil, &size) == noErr, size > 0 else { return [] }
+        let count = Int(size) / MemoryLayout<T>.stride
+        var values = [T](repeating: unsafeBitCast(0, to: T.self), count: count)
+        let status = values.withUnsafeMutableBufferPointer { buffer -> OSStatus in
+            AudioObjectGetPropertyData(objectID, &addr, 0, nil, &size, buffer.baseAddress!)
+        }
+        return status == noErr ? values : []
+    }
+}
+
+struct AudioInputDeviceInfo: Equatable, Sendable {
+    let uid: String
+    let name: String
+}
+
+enum AudioDevices {
+    static func defaultInputDeviceID() -> AudioDeviceID? {
+        CoreAudioProperty.get(
+            AudioObjectID(kAudioObjectSystemObject),
+            CoreAudioProperty.address(kAudioHardwarePropertyDefaultInputDevice),
+            initial: AudioDeviceID(0)
+        ).flatMap { $0 == 0 ? nil : $0 }
+    }
+
+    static func allDeviceIDs() -> [AudioDeviceID] {
+        CoreAudioProperty.getArray(
+            AudioObjectID(kAudioObjectSystemObject),
+            CoreAudioProperty.address(kAudioHardwarePropertyDevices),
+            of: AudioDeviceID.self
+        )
+    }
+
+    static func deviceUID(_ id: AudioDeviceID) -> String? {
+        CoreAudioProperty.getString(id, CoreAudioProperty.address(kAudioDevicePropertyDeviceUID))
+    }
+
+    static func deviceName(_ id: AudioDeviceID) -> String? {
+        CoreAudioProperty.getString(id, CoreAudioProperty.address(kAudioObjectPropertyName))
+    }
+
+    static func hasInputStreams(_ id: AudioDeviceID) -> Bool {
+        let address = CoreAudioProperty.address(kAudioDevicePropertyStreamConfiguration, scope: kAudioDevicePropertyScopeInput)
+        var addr = address
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(id, &addr, 0, nil, &size) == noErr, size > 0 else { return false }
+        let raw = UnsafeMutableRawPointer.allocate(byteCount: Int(size), alignment: MemoryLayout<AudioBufferList>.alignment)
+        defer { raw.deallocate() }
+        guard AudioObjectGetPropertyData(id, &addr, 0, nil, &size, raw) == noErr else { return false }
+        let list = UnsafeMutableAudioBufferListPointer(raw.assumingMemoryBound(to: AudioBufferList.self))
+        return list.contains { $0.mNumberChannels > 0 }
+    }
+
+    static func listInputDevices() -> [AudioInputDeviceInfo] {
+        var result: [AudioInputDeviceInfo] = []
+        for id in allDeviceIDs() where hasInputStreams(id) {
+            guard let uid = deviceUID(id) else { continue }
+            result.append(AudioInputDeviceInfo(uid: uid, name: deviceName(id) ?? uid))
+        }
+        return result
+    }
+
+    static func inputDeviceID(uid: String) -> AudioDeviceID? {
+        guard !uid.isEmpty else { return defaultInputDeviceID() }
+        return allDeviceIDs().first { deviceUID($0) == uid }
+    }
+}
