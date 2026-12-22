@@ -13,5 +13,6 @@ func allTests() -> [TestCase] {
     tests += ResampleTests.all
     tests += SilenceGateTests.all
     tests += HoldStateTests.all
+    tests += DuckRampTests.all
     return tests
 }

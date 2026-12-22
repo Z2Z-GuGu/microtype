@@ -35,12 +35,12 @@ enum CoreAudioProperty {
         var addr = address
         var size: UInt32 = 0
         guard AudioObjectGetPropertyDataSize(objectID, &addr, 0, nil, &size) == noErr, size > 0 else { return [] }
+        let raw = UnsafeMutableRawPointer.allocate(byteCount: Int(size), alignment: MemoryLayout<T>.alignment)
+        defer { raw.deallocate() }
+        guard AudioObjectGetPropertyData(objectID, &addr, 0, nil, &size, raw) == noErr else { return [] }
         let count = Int(size) / MemoryLayout<T>.stride
-        var values = [T](repeating: unsafeBitCast(0, to: T.self), count: count)
-        let status = values.withUnsafeMutableBufferPointer { buffer -> OSStatus in
-            AudioObjectGetPropertyData(objectID, &addr, 0, nil, &size, buffer.baseAddress!)
-        }
-        return status == noErr ? values : []
+        let typed = raw.bindMemory(to: T.self, capacity: count)
+        return Array(UnsafeBufferPointer(start: typed, count: count))
     }
 }
 

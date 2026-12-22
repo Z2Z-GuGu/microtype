@@ -9,6 +9,8 @@ func runSelfTest(subcommand: String) -> Int32 {
     switch subcommand {
     case "config":
         return runSelfTestConfig()
+    case "volume":
+        return runSelfTestVolume()
     default:
         print("selftest \(subcommand): not implemented yet")
         return 1
@@ -142,4 +144,56 @@ func validateRoundTrip(text: String, file: ConfigFile) -> Bool {
 
 func hasNoErrors(_ issues: [ConfigIssue]) -> Bool {
     !issues.contains(where: { $0.severity == .error })
+}
+
+@MainActor
+func pumpRunLoop(_ seconds: Double) {
+    let deadline = Date().addingTimeInterval(seconds)
+    while Date() < deadline {
+        RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.02))
+    }
+}
+
+@MainActor
+func runSelfTestVolume() -> Int32 {
+    let volume = CoreAudioVolume()
+    guard let device = volume.defaultOutputDevice() else {
+        print("SKIP volume: no output device")
+        return 0
+    }
+    guard let v0 = volume.readVolume(device), v0 > 0.001 else {
+        print("SKIP volume: output volume is 0 or muted (device=\(device.name ?? device.uid))")
+        return 0
+    }
+    let ratio: Float = 0.2
+    let rampMs = 500.0
+    let session = DuckerSession(volume: volume, scheduler: DispatchDuckerScheduler())
+    guard session.start(ratio: ratio, rampMs: rampMs) else {
+        print("FAIL volume: could not start ducking (v0=\(v0))")
+        return 1
+    }
+    defer { session.restoreImmediately() }
+    pumpRunLoop(rampMs / 1000.0 + 0.3)
+    guard let ducked = volume.readVolume(device) else {
+        print("FAIL volume: could not read ducked volume")
+        return 1
+    }
+    session.stop()
+    pumpRunLoop(rampMs / 1000.0 + 0.3)
+    guard let restored = volume.readVolume(device) else {
+        print("FAIL volume: could not read restored volume")
+        return 1
+    }
+    let expectedDucked = v0 * ratio
+    let duckError = abs(ducked - expectedDucked) / max(v0, 0.0001)
+    let restoreError = abs(restored - v0) / max(v0, 0.0001)
+    print(String(format: "volume device=%@", device.name ?? device.uid))
+    print(String(format: "volume: v0=%.4f -> ducked=%.4f (expected %.4f, error=%.3f%%) -> restored=%.4f (error=%.3f%%)",
+                 v0, ducked, expectedDucked, duckError * 100, restored, restoreError * 100))
+    if duckError > 0.01 || restoreError > 0.01 {
+        print("FAIL volume: error exceeds 1%")
+        return 1
+    }
+    print("selftest volume OK")
+    return 0
 }
