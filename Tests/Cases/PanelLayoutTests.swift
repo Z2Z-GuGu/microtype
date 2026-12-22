@@ -65,15 +65,15 @@ enum PanelLayoutTests {
                 expect(panel.collectionBehavior.contains(.canJoinAllSpaces))
                 expect(panel.collectionBehavior.contains(.fullScreenAuxiliary))
                 expectEqual(panel.ignoresMouseEvents, true)
-                panel.show(mode: .recording(level: 0.4, duration: 1.2), at: cursor(700, 500))
-                expectEqual(panel.mode, .recording(level: 0.4, duration: 1.2))
+                panel.show(mode: .recording(level: 0.4, duration: 1.2, partial: ""), at: cursor(700, 500))
+                expectEqual(panel.mode, .recording(level: 0.4, duration: 1.2, partial: ""))
                 expect(panel.isVisible, "panel should be visible after show")
                 panel.hidePanel()
                 expectEqual(panel.mode, .hidden)
                 expect(!panel.isVisible, "panel should be hidden")
             },
             TestCase("PanelMode.heightsAndEquality") {
-                expectEqual(PreviewMode.recording(level: 0.1, duration: 2).panelHeight, 84)
+                expectEqual(PreviewMode.recording(level: 0.1, duration: 2, partial: "").panelHeight, 84)
                 expectEqual(PreviewMode.error(message: "x", canRetry: true, timings: PanelTimings()).panelHeight, 88)
                 expect(PreviewMode.ready(asr: "你好", polished: nil, polishFailed: false, timings: PanelTimings()).panelHeight > 84)
             },

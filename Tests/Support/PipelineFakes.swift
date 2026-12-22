@@ -17,7 +17,7 @@ final class ConfigBox {
 final class FakePanel: PanelPresenting {
     enum Event: Equatable {
         case recording
-        case updateRecording(level: Float, duration: Double)
+        case updateRecording(level: Float, duration: Double, partial: String)
         case transcribing(asr: String)
         case ready(asr: String, polished: String?, polishFailed: Bool)
         case error(message: String, canRetry: Bool)
@@ -26,6 +26,7 @@ final class FakePanel: PanelPresenting {
 
     private(set) var events: [Event] = []
     private(set) var visible = false
+    private(set) var lastPartial: String = ""
 
     var last: Event? { events.last }
 
@@ -55,15 +56,18 @@ final class FakePanel: PanelPresenting {
 
     func showRecording(level: Float, duration: Double, at cursorRect: NSRect?) {
         visible = true
+        lastPartial = ""
         events.append(.recording)
     }
 
-    func updateRecording(level: Float, duration: Double) {
-        events.append(.updateRecording(level: level, duration: duration))
+    func updateRecording(level: Float, duration: Double, partial: String) {
+        lastPartial = partial
+        events.append(.updateRecording(level: level, duration: duration, partial: partial))
     }
 
     func showTranscribing(asr: String, timings: PanelTimings) {
         visible = true
+        if !asr.isEmpty { lastPartial = asr }
         events.append(.transcribing(asr: asr))
     }
 
@@ -308,6 +312,9 @@ struct PipelineHarness {
         box.snapshot.llm.baseUrl = "https://llm.example.test/v1"
         box.snapshot.llm.model = "llm-test"
         box.snapshot.llm.apiKey = "sk-test"
+        // Partial pseudo-streaming is opt-in for flow tests (the default 900ms ticker would
+        // race with short deterministic assertions); partial tests enable it explicitly.
+        box.snapshot.general.partialIntervalMs = 0
         customize(&box.snapshot)
         let secure = secureInput
         let resolver: AsrTranscribing

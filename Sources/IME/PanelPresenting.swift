@@ -4,7 +4,7 @@ import AppKit
 @MainActor
 protocol PanelPresenting: AnyObject {
     func showRecording(level: Float, duration: Double, at cursorRect: NSRect?)
-    func updateRecording(level: Float, duration: Double)
+    func updateRecording(level: Float, duration: Double, partial: String)
     func showTranscribing(asr: String, timings: PanelTimings)
     func showReady(asr: String, polished: String?, polishFailed: Bool, timings: PanelTimings)
     func showError(message: String, canRetry: Bool, timings: PanelTimings)
@@ -14,11 +14,11 @@ protocol PanelPresenting: AnyObject {
 extension PreviewPanel: PanelPresenting {
     func showRecording(level: Float, duration: Double, at cursorRect: NSRect?) {
         let rect = cursorRect ?? self.cursorRect
-        show(mode: .recording(level: level, duration: duration), at: rect)
+        show(mode: .recording(level: level, duration: duration, partial: ""), at: rect)
     }
 
-    func updateRecording(level: Float, duration: Double) {
-        update(mode: .recording(level: level, duration: duration))
+    func updateRecording(level: Float, duration: Double, partial: String) {
+        update(mode: .recording(level: level, duration: duration, partial: partial))
     }
 
     func showTranscribing(asr: String, timings: PanelTimings) {

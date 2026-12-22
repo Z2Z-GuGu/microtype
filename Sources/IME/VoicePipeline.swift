@@ -67,13 +67,17 @@ final class VoicePipeline {
     private var asrTask: Task<Void, Never>?
     private var polishTask: Task<Void, Never>?
     private(set) var commitTask: Task<Void, Never>?
+    private var partialTickerTask: Task<Void, Never>?
+    private var partialTask: Task<Void, Never>?
+    private var partialScheduler: PartialScheduler?
+    private var partialGeneration = 0
 
     private var currentLevel: Float = 0
     private var recordStartTime: Double = 0
     private var lastRecordingDuration: Double = 0
     private var silenceGate: SilenceGate?
     private var currentRecording: AudioRecordingResult?
-    private var partialText: String = ""
+    private(set) var partialText: String = ""
 
     private(set) var rawAsr: String = ""
     private(set) var polishedText: String?
@@ -177,6 +181,83 @@ final class VoicePipeline {
         deps.ducker.startDuck(ratio: Float(snapshot.general.duckRatio), rampMs: Double(snapshot.general.duckRampMs))
         Log.shared.event(.info, .ime, "recording_started", fields: [("trigger", snapshot.general.trigger)])
         startTicker()
+        startPartialLoop(snapshot: snapshot, language: snapshot.asr.language.isEmpty ? snapshot.general.language : snapshot.asr.language)
+    }
+
+    // MARK: Incremental pseudo-streaming (partial preview)
+
+    private func startPartialLoop(snapshot: ConfigSnapshot, language: String) {
+        partialGeneration += 1
+        partialTickerTask?.cancel()
+        partialTickerTask = nil
+        partialTask?.cancel()
+        partialTask = nil
+        let scheduler = PartialScheduler(intervalMs: snapshot.general.partialIntervalMs)
+        guard scheduler.isEnabled else {
+            partialScheduler = nil
+            return
+        }
+        partialScheduler = scheduler
+        let generation = partialGeneration
+        let intervalMs = max(10, snapshot.general.partialIntervalMs)
+        partialTickerTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: UInt64(intervalMs) * 1_000_000)
+                guard !Task.isCancelled, let self else { return }
+                self.partialTick(generation: generation, snapshot: snapshot, language: language)
+            }
+        }
+    }
+
+    private func partialTick(generation: Int, snapshot: ConfigSnapshot, language: String) {
+        guard generation == partialGeneration, machine.state == .recording else { return }
+        guard var scheduler = partialScheduler, scheduler.tick(nowMs: recordingElapsedMs) else { return }
+        partialScheduler = scheduler
+        let pcm = deps.audio.snapshotPCM()
+        guard !pcm.isEmpty else {
+            partialScheduler?.requestFinished()
+            return
+        }
+        let wav = WavBuilder.build(pcm: pcm)
+        partialTask?.cancel()
+        partialTask = Task { @MainActor [weak self] in
+            defer {
+                if let self, generation == self.partialGeneration {
+                    self.partialScheduler?.requestFinished()
+                }
+            }
+            guard let self else { return }
+            do {
+                let text = try await self.deps.asr.transcribe(wav: wav, config: snapshot.asr, language: language)
+                guard !Task.isCancelled, generation == self.partialGeneration,
+                      self.machine.state == .recording else { return }
+                let display = self.deps.replacer.apply(text, stage: .asr)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !display.isEmpty else { return }
+                self.partialText = display
+                self.deps.panel.updateRecording(
+                    level: Self.normalizedLevel(self.currentLevel),
+                    duration: self.recordingElapsedMs / 1000.0,
+                    partial: display
+                )
+            } catch {
+                // Partial failures are silent; only the live preview is affected.
+                if !Task.isCancelled {
+                    let code = (error as? AsrError)?.logName ?? "error"
+                    Log.shared.event(.debug, .asr, "partial_failed", fields: [("code", code)])
+                }
+            }
+        }
+    }
+
+    /// Invalidates any in-flight partial request and stops the partial ticker.
+    private func stopPartialLoop() {
+        partialGeneration += 1
+        partialTickerTask?.cancel()
+        partialTickerTask = nil
+        partialTask?.cancel()
+        partialTask = nil
+        partialScheduler = nil
     }
 
     /// Maps dBFS (-60...0) to the panel meter's 0...1 range.
@@ -189,7 +270,7 @@ final class VoicePipeline {
         currentLevel = level
         guard machine.state == .recording else { return }
         let elapsed = recordingElapsedMs
-        deps.panel.updateRecording(level: Self.normalizedLevel(level), duration: elapsed / 1000.0)
+        deps.panel.updateRecording(level: Self.normalizedLevel(level), duration: elapsed / 1000.0, partial: partialText)
         if silenceGate?.update(db: level, nowMs: elapsed) == true {
             finishRecording(reason: "silence")
         }
@@ -209,7 +290,7 @@ final class VoicePipeline {
     private func tick() {
         guard machine.state == .recording else { return }
         let elapsed = recordingElapsedMs
-        deps.panel.updateRecording(level: Self.normalizedLevel(currentLevel), duration: elapsed / 1000.0)
+        deps.panel.updateRecording(level: Self.normalizedLevel(currentLevel), duration: elapsed / 1000.0, partial: partialText)
         let maxMs = Double(currentConfig.general.maxDurationS) * 1000.0
         if elapsed >= maxMs {
             finishRecording(reason: "max_duration")
@@ -222,6 +303,7 @@ final class VoicePipeline {
         guard machine.state == .recording else { return }
         tickerTask?.cancel()
         tickerTask = nil
+        stopPartialLoop()
         let result = deps.audio.stop()
         currentRecording = result
         lastRecordingDuration = result.durationMs / 1000.0
@@ -342,6 +424,7 @@ final class VoicePipeline {
         manualRetryUsed = true
         guard case .success = machine.transition(.retry) else { return }
         canRetryFromFailed = false
+        lastFailureMessage = nil
         asrMs = nil
         let snapshot = currentConfig
         let language = snapshot.asr.language.isEmpty ? snapshot.general.language : snapshot.asr.language
@@ -560,6 +643,7 @@ final class VoicePipeline {
     private func cancelActiveWork(keepDucker: Bool) {
         tickerTask?.cancel()
         tickerTask = nil
+        stopPartialLoop()
         if machine.state == .recording {
             deps.audio.cancel()
         }
@@ -597,6 +681,7 @@ final class VoicePipeline {
 
     /// Awaits the currently spawned ASR / polish / commit work (used by tests and the flow selftest).
     func waitForCurrentWork() async {
+        if let task = partialTask { await task.value }
         if let task = asrTask { await task.value }
         if let task = polishTask { await task.value }
         if let task = commitTask { await task.value }

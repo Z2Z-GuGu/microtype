@@ -84,8 +84,8 @@ final class PreviewCanvasView: NSView {
         switch mode {
         case .hidden:
             return
-        case .recording(let level, let duration):
-            drawRecording(level: level, duration: duration, ctx: ctx)
+        case .recording(let level, let duration, let partial):
+            drawRecording(level: level, duration: duration, partial: partial, ctx: ctx)
         case .transcribing(let asr, let timings):
             drawTextSections(asr: asr, polished: nil, polishFailed: false, placeholderPolish: nil, timings: timings, errorMessage: nil, canRetry: false)
         case .ready(let asr, let polished, let polishFailed, let timings):
@@ -107,7 +107,7 @@ final class PreviewCanvasView: NSView {
         ctx.strokePath()
     }
 
-    private func drawRecording(level: Float, duration: Double, ctx: CGContext) {
+    private func drawRecording(level: Float, duration: Double, partial: String, ctx: CGContext) {
         drawRoundedBackground(bounds, ctx: ctx)
 
         // Microphone icon (SF Symbol, fallback: filled circle).
@@ -149,6 +149,21 @@ final class PreviewCanvasView: NSView {
 
         drawString(String(format: "录音 %.1fs", duration), at: NSPoint(x: 56, y: bounds.height - 64), width: 200, font: .monospacedDigitSystemFont(ofSize: 13, weight: .medium), color: .labelColor)
         drawString("松开结束 · Esc 取消", at: NSPoint(x: bounds.width - 196, y: bounds.height - 40), width: 184, font: .systemFont(ofSize: 11), color: .secondaryLabelColor, alignment: .right)
+
+        // Live partial transcript (blue-backed section) during incremental preview.
+        if !partial.isEmpty {
+            let box = NSRect(x: 8, y: 6, width: bounds.width - 16, height: 36)
+            NSColor.systemBlue.withAlphaComponent(0.16).setFill()
+            NSBezierPath(roundedRect: box, xRadius: 6, yRadius: 6).fill()
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: 13),
+                .foregroundColor: NSColor.labelColor,
+            ]
+            NSAttributedString(string: partial, attributes: attrs).draw(
+                with: box.insetBy(dx: 6, dy: 5),
+                options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine]
+            )
+        }
     }
 
     private func drawTextSections(

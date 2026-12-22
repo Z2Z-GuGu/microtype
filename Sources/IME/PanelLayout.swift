@@ -9,7 +9,7 @@ struct PanelTimings: Equatable, Sendable {
 
 enum PreviewMode: Equatable, Sendable {
     case hidden
-    case recording(level: Float, duration: Double)
+    case recording(level: Float, duration: Double, partial: String)
     case transcribing(asr: String, timings: PanelTimings)
     case ready(asr: String, polished: String?, polishFailed: Bool, timings: PanelTimings)
     case error(message: String, canRetry: Bool, timings: PanelTimings)
@@ -18,8 +18,8 @@ enum PreviewMode: Equatable, Sendable {
         switch self {
         case .hidden:
             return 0
-        case .recording:
-            return 84
+        case .recording(_, _, let partial):
+            return partial.isEmpty ? 84 : 112
         case .transcribing(let asr, _):
             return Self.hasSecondSection(asr: asr, polished: nil) ? 112 : 84
         case .ready(let asr, let polished, _, _):
