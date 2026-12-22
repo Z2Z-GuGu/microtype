@@ -7,5 +7,6 @@ func allTests() -> [TestCase] {
     tests += StateMachineTests.all
     tests += SettingsKeyTests.all
     tests += PanelLayoutTests.all
+    tests += ConfigParseTests.all
     return tests
 }

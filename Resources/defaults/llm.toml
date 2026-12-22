@@ -1,0 +1,24 @@
+# LLM 润色服务：任何 OpenAI 兼容的 POST /chat/completions 服务（SSE 流式）
+# 例如 OpenAI、DeepSeek、Groq、SiliconFlow、Ollama(/v1)、自建网关。
+# "测试"按钮在设置窗口的 LLM 页。enabled = false 或未配置 key 时直接提交 ASR 原文。
+
+enabled = true
+base_url = "https://api.deepseek.com/v1"
+model = "deepseek-chat"
+api_key = "sk-..."
+# 更安全的写法：把 key 放在环境变量里（api_key_env 优先于 api_key）
+# api_key_env = "DEEPSEEK_API_KEY"
+
+# 采样温度：留空（删除本行或写 temperature = 0.3 之外）即不发送 temperature 字段，兼容不接受采样参数的模型
+temperature = 0.3
+max_tokens = 1024
+# 首 token 超时（秒）与总超时（秒）
+first_token_timeout_s = 8
+total_timeout_s = 30
+
+# 润色风格："natural" | "concise" | "formal" | "custom"
+style = "natural"
+# style = "custom" 时生效，上限 2000 字
+custom_prompt = ""
+# 非空则进入翻译模式（如 "en"）：只输出译文
+translate_to = ""

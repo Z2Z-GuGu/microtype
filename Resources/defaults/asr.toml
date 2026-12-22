@@ -1,0 +1,18 @@
+# ASR 服务：任何 OpenAI 兼容的 POST /audio/transcriptions 服务
+# 例如 OpenAI Whisper、Groq Whisper、智谱 GLM-ASR、SiliconFlow SenseVoice、本地 faster-whisper / Speaches。
+# 只需要填 base_url、model、api_key 三项；"测试"按钮在设置窗口的 ASR 页。
+
+base_url = "https://api.openai.com/v1"
+model = "whisper-1"
+api_key = "sk-..."
+# 更安全的写法：把 key 放在环境变量里（api_key_env 优先于 api_key）
+# api_key_env = "OPENAI_API_KEY"
+
+# 识别语言（可选，部分服务会忽略）
+language = "zh"
+# 单次请求超时（秒）
+timeout_s = 60
+
+# 成本说明：开启 general.toml 的 partial_interval_ms（默认 900ms）时，一段 10 秒语音约产生
+# 11 次 /audio/transcriptions 请求（1 次 900ms 增量 + ... + 1 次 final）。按音频时长计费的服务
+# 会按这些请求累计计费；短句听写可接受，长段落建议把 partial_interval_ms 调大到 2000 或设为 0。

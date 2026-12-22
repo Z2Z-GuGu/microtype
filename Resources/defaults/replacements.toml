@@ -1,0 +1,25 @@
+# 关键词替换规则：按文件顺序执行，单条规则替换后不再回头匹配前一条。
+# stage = "asr"：在 ASR 之后、LLM 之前执行（修正转写）
+# stage = "llm"：在 LLM 之后执行（修正风格/格式）
+# 每条规则只能写 pattern（字面匹配）或 regex（正则）其中之一，同时填写或正则编译失败都是配置错误。
+# 字面规则 replace 非空时，其目标词会作为专有名词注入 LLM 提示词的 [DICTIONARY]。
+
+[[rule]]
+stage = "asr"
+pattern = "opentypeless"
+replace = "OpenTypeless"
+case_sensitive = false
+whole_word = true
+
+[[rule]]
+stage = "asr"
+pattern = "microtype"
+replace = "Microtype"
+case_sensitive = false
+whole_word = true
+
+# 正则示例（去掉行首 # 即生效）：
+# [[rule]]
+# stage = "asr"
+# regex = "(?i)\\b\\s*(呃|嗯|那个)\\s*"
+# replace = ""

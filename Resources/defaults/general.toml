@@ -1,0 +1,30 @@
+# Microtype 通用设置（热重载，保存即生效）
+
+# 触发键：修饰键用"长按"模式，普通键用"按一下开始 / 再按一下结束"
+# 可选值："shift" | "right_option" | "fn" | "f5" ... "f12"
+trigger = "shift"
+# 修饰键长按判定阈值（毫秒）；期间按下其他键则视为正常输入，不触发录音
+hold_ms = 250
+# 空闲时打开配置窗口的按键（要求无任何修饰键）
+settings_key = "v"
+# 待提交状态的提交键（固定支持 Space=提交润色文本 / Enter=提交原文）
+commit_key = "space"
+cancel_key = "escape"
+
+# 录音结束条件：静音多久算说完（毫秒），静音阈值（dBFS），最长录音时长（秒）
+silence_ms = 1200
+silence_db = -45.0
+max_duration_s = 60
+
+# 音频输入设备：留空 = 系统默认；也可填设备 UID（设置窗口里可选）
+input_device = ""
+
+# 识别语言：留空交给 ASR 判断（部分服务忽略该字段）
+language = "zh"
+
+# 增量伪流式预览间隔（毫秒）：录音期间每隔该间隔把当前全部音频重发一次 ASR 用于蓝底预览；0 = 关闭
+partial_interval_ms = 900
+
+# 录音期间压低系统输出音量：倍率（0~1）与过渡时长（毫秒，500ms 内到位）
+duck_ratio = 0.2
+duck_ramp_ms = 500

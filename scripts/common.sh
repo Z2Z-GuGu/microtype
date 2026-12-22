@@ -64,7 +64,7 @@ build_app() {
   swiftc -swift-version 6 -Onone -g -warnings-as-errors \
     -module-name Microtype \
     "${sources[@]}" \
-    -I "$VENDOR_BUILD" -L "$VENDOR_BUILD" -lTOMLKit \
+    -I "$VENDOR_BUILD" -I "$VENDOR_DIR/CTOML/include" -L "$VENDOR_BUILD" -lTOMLKit \
     "$VENDOR_BUILD"/CTOML/*.o -lc++ \
     -Xlinker -rpath -Xlinker @executable_path/../Frameworks \
     -o "$tmp/Contents/MacOS/Microtype" || fail "app compile failed"
@@ -93,7 +93,7 @@ build_tests() {
   swiftc -swift-version 6 -Onone -g -warnings-as-errors \
     -module-name MicrotypeTests -parse-as-library \
     "${sources[@]}" "${tests[@]}" \
-    -I "$VENDOR_BUILD" -L "$VENDOR_BUILD" -lTOMLKit \
+    -I "$VENDOR_BUILD" -I "$VENDOR_DIR/CTOML/include" -L "$VENDOR_BUILD" -lTOMLKit \
     "$VENDOR_BUILD"/CTOML/*.o -lc++ \
     -o "$TEST_BIN" || fail "test compile failed"
   log "built $TEST_BIN"

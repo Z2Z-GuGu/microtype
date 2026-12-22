@@ -1,0 +1,9 @@
+# 调试设置（可选文件）：日志级别、HTTP 抓包、面板耗时显示
+enabled = false
+# debug | info | warn | error
+level = "info"
+log_dir = "~/Library/Logs/Microtype"
+# 保存脱敏后的请求/响应（Authorization 等密钥字段会被替换为 ***；音频只记长度）
+dump_http = false
+# 面板底部显示 ASR / LLM 各阶段耗时
+panel_shows_timing = true
