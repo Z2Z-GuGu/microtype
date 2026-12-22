@@ -287,7 +287,7 @@ struct PipelineHarness {
     let audio: FakeAudio
     let ducker: FakeDucker
     let client: FakeClient
-    let replacer: ScriptedReplacer
+    let replacer: TextReplacing
     let config: ConfigBox
     let llm: FakeLlm?
     let pipeline: VoicePipeline
@@ -296,7 +296,7 @@ struct PipelineHarness {
         transport: FakeHttpTransport? = nil,
         asr: AsrTranscribing? = nil,
         llm: FakeLlm? = nil,
-        replacer: ScriptedReplacer = ScriptedReplacer(),
+        replacer: TextReplacing = ScriptedReplacer(),
         secureInput: Bool = false,
         config customize: (inout ConfigSnapshot) -> Void = { _ in }
     ) {

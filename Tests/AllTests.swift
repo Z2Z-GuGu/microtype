@@ -21,5 +21,6 @@ func allTests() -> [TestCase] {
     tests += RetryTests.all
     tests += SseTests.all
     tests += PromptTests.all
+    tests += PolishFlowTests.all
     return tests
 }
