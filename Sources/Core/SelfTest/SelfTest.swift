@@ -11,6 +11,8 @@ func runSelfTest(subcommand: String) -> Int32 {
         return runSelfTestConfig()
     case "volume":
         return runSelfTestVolume()
+    case "asr":
+        return runSelfTestAsr()
     default:
         print("selftest \(subcommand): not implemented yet")
         return 1
@@ -20,6 +22,71 @@ func runSelfTest(subcommand: String) -> Int32 {
 func defaultFileText(_ file: ConfigFile) -> String? {
     guard let dir = AppPaths.defaultsDir() else { return nil }
     return ConfigStore.readText(dir.appendingPathComponent(file.rawValue))
+}
+
+@MainActor
+final class SelfTestBox<T> {
+    var value: T?
+}
+
+@MainActor
+func runSelfTestAsr() -> Int32 {
+    let snapshot = ConfigManager(watch: false).snapshot
+    guard snapshot.asr.isConfigured() else {
+        print("SKIP asr: api_key 未配置（在 asr.toml 填写 api_key 或 api_key_env）")
+        return 0
+    }
+    let mic = AVCaptureDevice.authorizationStatus(for: .audio)
+    guard mic == .authorized else {
+        print("SKIP asr: 麦克风未授权（\(permissionDescription(mic))）")
+        return 0
+    }
+    let engine = AudioCaptureEngine()
+    do {
+        try engine.start(config: snapshot.general, onLevel: { _ in }, onLimitReached: {})
+    } catch {
+        let message = (error as? AudioCaptureError)?.errorDescription ?? error.localizedDescription
+        print("FAIL asr: 录音启动失败: \(message)")
+        return 1
+    }
+    print("asr: 录音 2.0s ...")
+    pumpRunLoop(2.0)
+    let recording = engine.stop()
+    print(String(format: "asr: recorded %.2fs %d bytes", recording.durationMs / 1000.0, recording.bytes))
+    guard !recording.pcm.isEmpty else {
+        print("FAIL asr: 未采集到音频")
+        return 1
+    }
+    let wav = WavBuilder.build(pcm: recording.pcm)
+    let language = snapshot.asr.language.isEmpty ? snapshot.general.language : snapshot.asr.language
+    let client = OpenAiCompatAsr()
+    let box = SelfTestBox<Result<String, AsrError>>()
+    let started = ProcessInfo.processInfo.systemUptime
+    Task { @MainActor in
+        do {
+            let text = try await client.transcribe(wav: wav, config: snapshot.asr, language: language)
+            box.value = .success(text)
+        } catch let error as AsrError {
+            box.value = .failure(error)
+        } catch {
+            box.value = .failure(.network(error.localizedDescription))
+        }
+    }
+    while box.value == nil {
+        RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.02))
+    }
+    let ms = (ProcessInfo.processInfo.systemUptime - started) * 1000
+    switch box.value! {
+    case .success(let text):
+        print(String(format: "asr: http_status=200 duration_ms=%.0f chars=%d", ms, text.count))
+        print("asr: text=\(text)")
+        print("selftest asr OK")
+        return 0
+    case .failure(let error):
+        print(String(format: "asr: duration_ms=%.0f error=%@", ms, error.logName))
+        print("FAIL asr: \(error.userMessage)")
+        return 1
+    }
 }
 
 func permissionDescription(_ status: AVAuthorizationStatus) -> String {
