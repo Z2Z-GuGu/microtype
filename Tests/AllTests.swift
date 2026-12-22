@@ -19,5 +19,6 @@ func allTests() -> [TestCase] {
     tests += FinalFlowTests.all
     tests += PartialSchedulerTests.all
     tests += RetryTests.all
+    tests += SseTests.all
     return tests
 }

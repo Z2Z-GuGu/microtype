@@ -12,8 +12,8 @@ final class AppRuntime {
     let audio: AudioCaptureEngine
     let ducker: DuckerSession
     let asr: OpenAiCompatAsr
-    let llm: LlmPolishing?
-    let replacer: TextReplacing
+    let llm: OpenAiCompatLlm
+    let replacer: Replacer
     private let bridge = ClientBridge()
     private(set) var pipeline: VoicePipeline!
     private let holdMonitor = HoldKeyMonitor()
@@ -32,9 +32,9 @@ final class AppRuntime {
         self.audio = AudioCaptureEngine()
         self.ducker = DuckerSession()
         self.asr = OpenAiCompatAsr()
-        self.llm = nil
-        self.replacer = NoopReplacer()
+        self.llm = OpenAiCompatLlm()
         let snapshot = configManager.snapshot
+        self.replacer = Replacer(rules: snapshot.replacements.rules)
         self.appliedTrigger = snapshot.general.triggerSpec
         self.appliedHoldMs = Double(snapshot.general.holdMs)
         let bridge = self.bridge
@@ -99,6 +99,7 @@ final class AppRuntime {
     }
 
     private func configurationChanged(_ snapshot: ConfigSnapshot) {
+        replacer.update(rules: snapshot.replacements.rules)
         let trigger = snapshot.general.triggerSpec
         let holdMs = Double(snapshot.general.holdMs)
         guard trigger != appliedTrigger || holdMs != appliedHoldMs else { return }
