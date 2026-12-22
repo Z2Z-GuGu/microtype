@@ -14,5 +14,7 @@ func allTests() -> [TestCase] {
     tests += SilenceGateTests.all
     tests += HoldStateTests.all
     tests += DuckRampTests.all
+    tests += WavTests.all
+    tests += AsrRequestTests.all
     return tests
 }
