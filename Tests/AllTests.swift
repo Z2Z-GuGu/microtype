@@ -5,5 +5,6 @@ func allTests() -> [TestCase] {
     var tests: [TestCase] = []
     tests += HandlePolicyTests.all
     tests += StateMachineTests.all
+    tests += SettingsKeyTests.all
     return tests
 }
