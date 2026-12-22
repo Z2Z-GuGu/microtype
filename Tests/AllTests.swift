@@ -20,5 +20,6 @@ func allTests() -> [TestCase] {
     tests += PartialSchedulerTests.all
     tests += RetryTests.all
     tests += SseTests.all
+    tests += PromptTests.all
     return tests
 }
