@@ -304,6 +304,7 @@ final class VoicePipeline {
         tickerTask?.cancel()
         tickerTask = nil
         stopPartialLoop()
+        Signposts.shared.event("release")
         let result = deps.audio.stop()
         currentRecording = result
         lastRecordingDuration = result.durationMs / 1000.0

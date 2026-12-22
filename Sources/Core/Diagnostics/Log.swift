@@ -53,6 +53,7 @@ final class Log: @unchecked Sendable {
 
     private let lock = NSLock()
     private var minLevel: LogLevel = .info
+    private var httpDumpEnabled = false
     private var ring: [LogEvent] = []
     private let maxRing = 20
     private var osLoggers: [String: Logger] = [:]
@@ -72,6 +73,15 @@ final class Log: @unchecked Sendable {
 
     func setLevel(_ level: LogLevel) {
         lock.lock(); minLevel = level; lock.unlock()
+    }
+
+    func setHTTPDump(_ enabled: Bool) {
+        lock.lock(); httpDumpEnabled = enabled; lock.unlock()
+    }
+
+    func isHTTPDumpEnabled() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return httpDumpEnabled
     }
 
     func currentLevel() -> LogLevel {

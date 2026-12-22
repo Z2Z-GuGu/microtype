@@ -99,6 +99,7 @@ final class OpenAiCompatLlm: LlmPolishing {
         config: LlmConfig,
         onDelta: @escaping @MainActor (String) -> Void
     ) async throws -> String {
+        HttpDump.logRequest(request, category: .llm)
         let response: StreamingHttpResponse
         do {
             response = try await transport.stream(request)
@@ -112,6 +113,7 @@ final class OpenAiCompatLlm: LlmPolishing {
             throw LlmAttemptFailure(.network(error.localizedDescription), receivedDelta: false)
         }
 
+        HttpDump.logResponse(status: response.status, category: .llm)
         switch response.status {
         case 200...299:
             break

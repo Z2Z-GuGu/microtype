@@ -87,6 +87,7 @@ final class OpenAiCompatAsr: AsrTranscribing {
             throw AsrError.invalidURL(error.localizedDescription)
         }
 
+        HttpDump.logRequest(request, category: .asr)
         let data: Data
         let response: HTTPURLResponse
         do {
@@ -103,6 +104,7 @@ final class OpenAiCompatAsr: AsrTranscribing {
             throw AsrError.network(error.localizedDescription)
         }
 
+        HttpDump.logResponse(status: response.statusCode, headers: response.allHeaderFields as? [String: String] ?? [:], body: data, category: .asr)
         if data.count > Self.maxResponseBytes {
             throw AsrError.tooLarge
         }

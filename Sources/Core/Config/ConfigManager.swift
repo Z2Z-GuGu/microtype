@@ -145,6 +145,7 @@ final class ConfigManager {
         } else {
             Log.shared.setLevel(.info)
         }
+        Log.shared.setHTTPDump(debug.dumpHttp)
     }
 
     // MARK: Reload
