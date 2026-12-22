@@ -26,10 +26,13 @@ scripts/test.sh                    # 单元测试
 scripts/selftest.sh config         # 配置校验
 scripts/selftest.sh volume         # 音量闪避演练
 scripts/selftest.sh asr|llm        # 真实接口连通（无 key 输出 SKIP）
+scripts/selftest.sh flow           # 确定性全流程演练（假 ASR/LLM，用于日志断言）
 scripts/logcheck.sh                # 统一日志事件序列
 scripts/verify.sh [T编号]          # build + test + selftest + logcheck
 scripts/package.sh                 # 生成 build/Microtype.dmg
 ```
+
+人工验收（5 个应用 × 20 次口述记录表、基础行为检查、签名公证模板）见 [`scripts/acceptance.md`](scripts/acceptance.md)。
 
 ## 故障排查
 
