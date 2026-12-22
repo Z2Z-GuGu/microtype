@@ -23,5 +23,6 @@ func allTests() -> [TestCase] {
     tests += PromptTests.all
     tests += PolishFlowTests.all
     tests += ReplacerTests.all
+    tests += SettingsWritebackTests.all
     return tests
 }

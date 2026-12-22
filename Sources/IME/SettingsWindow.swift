@@ -1,7 +1,7 @@
 import AppKit
 
-/// Optional settings window hosted inside the IME process (opened by the `settings_key`, default `v`).
-/// T1.4 provides the shell with five tabs; form controls are filled in T6.1.
+/// Settings window hosted inside the IME process (opened by the `settings_key`, default `v`).
+/// Five pages read the TOML files directly and write back minimal edits (order/comments kept).
 @MainActor
 final class SettingsWindowController: NSObject, SettingsPresenting, NSWindowDelegate {
     static let shared = SettingsWindowController()
@@ -11,8 +11,16 @@ final class SettingsWindowController: NSObject, SettingsPresenting, NSWindowDele
 
     private var window: NSWindow?
     private var tabView: NSTabView?
+    private let pages: [SettingsPageController]
 
     private override init() {
+        pages = [
+            GeneralPageController(),
+            AsrPageController(),
+            LlmPageController(),
+            ReplacementsPageController(),
+            DebugPageController(),
+        ]
         super.init()
     }
 
@@ -24,6 +32,7 @@ final class SettingsWindowController: NSObject, SettingsPresenting, NSWindowDele
         if window == nil {
             buildWindow()
         }
+        reloadAll()
         NSApp.activate(ignoringOtherApps: true)
         window?.center()
         window?.makeKeyAndOrderFront(nil)
@@ -34,7 +43,15 @@ final class SettingsWindowController: NSObject, SettingsPresenting, NSWindowDele
     }
 
     func windowWillClose(_ notification: Notification) {
-        // Window is retained for reuse; nothing else to clean up in the shell.
+        (pages.last as? DebugPageController)?.stopTimer()
+    }
+
+    /// Reloads every page from the current TOML files on disk.
+    func reloadAll() {
+        let snapshot = SettingsIO.loadSnapshot()
+        for page in pages {
+            page.reload(from: snapshot)
+        }
     }
 
     private func buildWindow() {
@@ -53,15 +70,10 @@ final class SettingsWindowController: NSObject, SettingsPresenting, NSWindowDele
         tabs.autoresizingMask = [.width, .height]
         tabs.tabViewType = .topTabsBezelBorder
 
-        for title in SettingsWindowController.tabTitles {
+        for (index, title) in SettingsWindowController.tabTitles.enumerated() {
             let item = NSTabViewItem(identifier: title)
             item.label = title
-            let view = NSView(frame: NSRect(x: 0, y: 0, width: 540, height: 360))
-            let placeholder = NSTextField(labelWithString: "\(title)设置")
-            placeholder.frame = NSRect(x: 20, y: 320, width: 300, height: 20)
-            placeholder.textColor = .secondaryLabelColor
-            view.addSubview(placeholder)
-            item.view = view
+            item.view = pages[index].view
             tabs.addTabViewItem(item)
         }
 
