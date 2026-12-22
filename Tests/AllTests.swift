@@ -17,5 +17,7 @@ func allTests() -> [TestCase] {
     tests += WavTests.all
     tests += AsrRequestTests.all
     tests += FinalFlowTests.all
+    tests += PartialSchedulerTests.all
+    tests += RetryTests.all
     return tests
 }
