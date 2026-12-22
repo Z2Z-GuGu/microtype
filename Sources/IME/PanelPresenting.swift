@@ -1,0 +1,42 @@
+import AppKit
+
+/// Panel surface used by the pipeline (real PreviewPanel or a test fake).
+@MainActor
+protocol PanelPresenting: AnyObject {
+    func showRecording(level: Float, duration: Double, at cursorRect: NSRect?)
+    func updateRecording(level: Float, duration: Double)
+    func showTranscribing(asr: String, timings: PanelTimings)
+    func showReady(asr: String, polished: String?, polishFailed: Bool, timings: PanelTimings)
+    func showError(message: String, canRetry: Bool, timings: PanelTimings)
+    func hide()
+}
+
+extension PreviewPanel: PanelPresenting {
+    func showRecording(level: Float, duration: Double, at cursorRect: NSRect?) {
+        let rect = cursorRect ?? self.cursorRect
+        show(mode: .recording(level: level, duration: duration), at: rect)
+    }
+
+    func updateRecording(level: Float, duration: Double) {
+        update(mode: .recording(level: level, duration: duration))
+    }
+
+    func showTranscribing(asr: String, timings: PanelTimings) {
+        update(mode: .transcribing(asr: asr, timings: timings))
+        if !isVisible { orderFrontRegardless() }
+    }
+
+    func showReady(asr: String, polished: String?, polishFailed: Bool, timings: PanelTimings) {
+        update(mode: .ready(asr: asr, polished: polished, polishFailed: polishFailed, timings: timings))
+        if !isVisible { orderFrontRegardless() }
+    }
+
+    func showError(message: String, canRetry: Bool, timings: PanelTimings) {
+        update(mode: .error(message: message, canRetry: canRetry, timings: timings))
+        if !isVisible { orderFrontRegardless() }
+    }
+
+    func hide() {
+        hidePanel()
+    }
+}

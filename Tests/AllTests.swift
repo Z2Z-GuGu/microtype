@@ -16,5 +16,6 @@ func allTests() -> [TestCase] {
     tests += DuckRampTests.all
     tests += WavTests.all
     tests += AsrRequestTests.all
+    tests += FinalFlowTests.all
     return tests
 }

@@ -1,0 +1,604 @@
+import AppKit
+import Foundation
+import os
+
+@MainActor
+protocol VolumeDucking: AnyObject {
+    func startDuck(ratio: Float, rampMs: Double)
+    func stopDuck()
+    func restoreImmediately()
+}
+
+extension DuckerSession: VolumeDucking {
+    func startDuck(ratio: Float, rampMs: Double) {
+        _ = start(ratio: ratio, rampMs: rampMs)
+    }
+
+    func stopDuck() {
+        stop()
+    }
+}
+
+/// End-to-end voice dictation flow: trigger → record → ASR (final + optional streaming polish) →
+/// preview panel → Space/Enter/Esc → insertText. Owns the state machine, timers and cancellations.
+@MainActor
+final class VoicePipeline {
+    struct Dependencies {
+        let panel: PanelPresenting
+        let audio: AudioCapturing
+        let ducker: VolumeDucking
+        let asr: AsrTranscribing
+        let llm: LlmPolishing?
+        let replacer: TextReplacing
+        let configProvider: () -> ConfigSnapshot
+        let clientProvider: () -> TextInserting?
+        let secureInputProvider: () -> Bool
+        let now: () -> Double
+
+        init(
+            panel: PanelPresenting,
+            audio: AudioCapturing,
+            ducker: VolumeDucking,
+            asr: AsrTranscribing,
+            llm: LlmPolishing? = nil,
+            replacer: TextReplacing = NoopReplacer(),
+            configProvider: @escaping () -> ConfigSnapshot,
+            clientProvider: @escaping () -> TextInserting? = { nil },
+            secureInputProvider: @escaping () -> Bool = { false },
+            now: @escaping () -> Double = { ProcessInfo.processInfo.systemUptime }
+        ) {
+            self.panel = panel
+            self.audio = audio
+            self.ducker = ducker
+            self.asr = asr
+            self.llm = llm
+            self.replacer = replacer
+            self.configProvider = configProvider
+            self.clientProvider = clientProvider
+            self.secureInputProvider = secureInputProvider
+            self.now = now
+        }
+    }
+
+    private let deps: Dependencies
+    private var machine = StateMachine()
+
+    private var tickerTask: Task<Void, Never>?
+    private var asrTask: Task<Void, Never>?
+    private var polishTask: Task<Void, Never>?
+    private(set) var commitTask: Task<Void, Never>?
+
+    private var currentLevel: Float = 0
+    private var recordStartTime: Double = 0
+    private var lastRecordingDuration: Double = 0
+    private var silenceGate: SilenceGate?
+    private var currentRecording: AudioRecordingResult?
+    private var partialText: String = ""
+
+    private(set) var rawAsr: String = ""
+    private(set) var polishedText: String?
+    private(set) var finalText: String = ""
+    private(set) var asrMs: Double?
+    private(set) var llmFirstTokenMs: Double?
+    private(set) var llmTotalMs: Double?
+    private(set) var lastFailureMessage: String?
+    private(set) var canRetryFromFailed = false
+    private var manualRetryUsed = false
+
+    init(dependencies: Dependencies) {
+        self.deps = dependencies
+    }
+
+    var state: IMEState { machine.state }
+    var currentConfig: ConfigSnapshot { deps.configProvider() }
+
+    private var recordingElapsedMs: Double {
+        max(0, (deps.now() - recordStartTime) * 1000.0)
+    }
+
+    private func timings() -> PanelTimings {
+        PanelTimings(
+            recordingDuration: lastRecordingDuration,
+            asrMs: asrMs,
+            llmMs: llmTotalMs ?? llmFirstTokenMs,
+            showTiming: currentConfig.debug.panelShowsTiming
+        )
+    }
+
+    // MARK: Trigger input
+
+    /// Hold-began (modifier triggers), regular trigger press, or degraded toggle press.
+    func triggerPressed() {
+        switch machine.state {
+        case .recording:
+            finishRecording(reason: "trigger")
+        case .transcribing, .polishing:
+            break
+        case .idle, .ready, .failed:
+            startRecording()
+        }
+    }
+
+    /// Hold-ended (modifier trigger released). Only stops an active recording.
+    func triggerReleased() {
+        guard machine.state == .recording else { return }
+        finishRecording(reason: "release")
+    }
+
+    private func startRecording() {
+        let previousState = machine.state
+        let snapshot = currentConfig
+        Log.shared.event(.info, .ime, "hold_began", fields: [("state", previousState.rawValue)])
+
+        guard !deps.secureInputProvider() else {
+            Log.shared.event(.warn, .ime, "recording_blocked_secure_input")
+            deps.panel.showError(message: "当前为安全输入，已禁用", canRetry: false, timings: timings())
+            return
+        }
+
+        cleanupPendingWork()
+        guard case .success = machine.transition(.triggerPressed) else {
+            Log.shared.event(.error, .ime, "recording_start_invalid_state", fields: [("state", previousState.rawValue)])
+            return
+        }
+
+        silenceGate = SilenceGate(config: snapshot.general)
+        currentLevel = 0
+        partialText = ""
+        rawAsr = ""
+        polishedText = nil
+        finalText = ""
+        asrMs = nil
+        llmFirstTokenMs = nil
+        llmTotalMs = nil
+        currentRecording = nil
+        lastFailureMessage = nil
+        canRetryFromFailed = false
+        manualRetryUsed = false
+
+        let cursor = deps.clientProvider()?.cursorRect()
+        deps.panel.showRecording(level: 0, duration: 0, at: cursor)
+
+        do {
+            try deps.audio.start(
+                config: snapshot.general,
+                onLevel: { [weak self] level in self?.handleLevel(level) },
+                onLimitReached: { [weak self] in self?.finishRecording(reason: "buffer_limit") }
+            )
+        } catch {
+            let message = (error as? AudioCaptureError)?.errorDescription ?? "无法开始录音"
+            Log.shared.event(.error, .ime, "recording_start_failed", fields: [("error", message)])
+            _ = machine.transition(.cancel)
+            deps.panel.showError(message: "\(message)，按 v 打开设置授权", canRetry: false, timings: timings())
+            return
+        }
+
+        recordStartTime = deps.now()
+        deps.ducker.startDuck(ratio: Float(snapshot.general.duckRatio), rampMs: Double(snapshot.general.duckRampMs))
+        Log.shared.event(.info, .ime, "recording_started", fields: [("trigger", snapshot.general.trigger)])
+        startTicker()
+    }
+
+    /// Maps dBFS (-60...0) to the panel meter's 0...1 range.
+    static func normalizedLevel(_ db: Float) -> Float {
+        let floor: Float = -60
+        return max(0, min(1, (db - floor) / -floor))
+    }
+
+    private func handleLevel(_ level: Float) {
+        currentLevel = level
+        guard machine.state == .recording else { return }
+        let elapsed = recordingElapsedMs
+        deps.panel.updateRecording(level: Self.normalizedLevel(level), duration: elapsed / 1000.0)
+        if silenceGate?.update(db: level, nowMs: elapsed) == true {
+            finishRecording(reason: "silence")
+        }
+    }
+
+    private func startTicker() {
+        tickerTask?.cancel()
+        tickerTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 100_000_000)
+                guard !Task.isCancelled else { return }
+                self?.tick()
+            }
+        }
+    }
+
+    private func tick() {
+        guard machine.state == .recording else { return }
+        let elapsed = recordingElapsedMs
+        deps.panel.updateRecording(level: Self.normalizedLevel(currentLevel), duration: elapsed / 1000.0)
+        let maxMs = Double(currentConfig.general.maxDurationS) * 1000.0
+        if elapsed >= maxMs {
+            finishRecording(reason: "max_duration")
+        }
+    }
+
+    // MARK: Recording end → ASR
+
+    private func finishRecording(reason: String) {
+        guard machine.state == .recording else { return }
+        tickerTask?.cancel()
+        tickerTask = nil
+        let result = deps.audio.stop()
+        currentRecording = result
+        lastRecordingDuration = result.durationMs / 1000.0
+        deps.ducker.stopDuck()
+        Log.shared.event(.info, .audio, "recording_stopped", fields: [
+            ("duration_ms", String(format: "%.0f", result.durationMs)),
+            ("bytes", String(result.bytes)),
+            ("reason", reason),
+        ])
+        guard case .success = machine.transition(.release) else { return }
+        asrMs = nil
+        llmFirstTokenMs = nil
+        llmTotalMs = nil
+        let snapshot = currentConfig
+        let language = snapshot.asr.language.isEmpty ? snapshot.general.language : snapshot.asr.language
+        deps.panel.showTranscribing(asr: partialText, timings: timings())
+        startFinalASR(language: language, autoRetries: 1)
+    }
+
+    private func startFinalASR(language: String, autoRetries: Int) {
+        asrTask?.cancel()
+        let recording = currentRecording
+        let snapshot = currentConfig
+        let startedAt = deps.now()
+        asrTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.performFinalASR(
+                recording: recording,
+                snapshot: snapshot,
+                language: language,
+                autoRetries: autoRetries,
+                startedAt: startedAt
+            )
+        }
+    }
+
+    private func performFinalASR(
+        recording: AudioRecordingResult?,
+        snapshot: ConfigSnapshot,
+        language: String,
+        autoRetries: Int,
+        startedAt: Double
+    ) async {
+        guard let recording else {
+            failASR(.emptyResult, allowManualRetry: false)
+            return
+        }
+        let wav = WavBuilder.build(pcm: recording.pcm)
+        var attempt = 0
+        while true {
+            if Task.isCancelled { return }
+            Log.shared.event(.info, .asr, "asr_request", fields: [
+                ("model", snapshot.asr.model),
+                ("attempt", String(attempt + 1)),
+                ("bytes", String(wav.count)),
+            ])
+            let requestStart = deps.now()
+            let signpost = Signposts.shared.begin("asr")
+            do {
+                let text = try await deps.asr.transcribe(wav: wav, config: snapshot.asr, language: language)
+                if Task.isCancelled { return }
+                let ms = (deps.now() - requestStart) * 1000.0
+                let replaced = deps.replacer.apply(text, stage: .asr).trimmingCharacters(in: .whitespacesAndNewlines)
+                if replaced.isEmpty { throw AsrError.emptyResult }
+                Signposts.shared.event("asr_first_char")
+                Signposts.shared.end("asr", signpost)
+                guard machine.state == .transcribing else { return }
+                asrMs = ms
+                rawAsr = replaced
+                Log.shared.event(.info, .asr, "asr_final", fields: [
+                    ("chars", String(replaced.count)),
+                    ("ms", String(format: "%.0f", ms)),
+                ])
+                beginPolishingOrReady(snapshot: snapshot)
+                return
+            } catch is CancellationError {
+                return
+            } catch let error as AsrError where error == .cancelled {
+                return
+            } catch let error as AsrError {
+                if Task.isCancelled { return }
+                if attempt < autoRetries && error.isRetryable {
+                    attempt += 1
+                    Log.shared.event(.warn, .asr, "asr_retry", fields: [("reason", error.logName), ("attempt", String(attempt + 1))])
+                    continue
+                }
+                let ms = (deps.now() - startedAt) * 1000.0
+                Log.shared.event(.error, .asr, "asr_failed", fields: [
+                    ("code", error.logName),
+                    ("ms", String(format: "%.0f", ms)),
+                ])
+                failASR(error, allowManualRetry: error.isRetryable && !manualRetryUsed)
+                return
+            } catch {
+                if Task.isCancelled { return }
+                Log.shared.event(.error, .asr, "asr_failed", fields: [("code", "unexpected")])
+                failASR(.network(error.localizedDescription), allowManualRetry: !manualRetryUsed)
+                return
+            }
+        }
+    }
+
+    private func failASR(_ error: AsrError, allowManualRetry: Bool) {
+        guard machine.state == .transcribing else { return }
+        let event: StateEvent = error == .emptyResult ? .asrEmpty : .asrFailed
+        guard case .success = machine.transition(event) else { return }
+        lastFailureMessage = error.userMessage
+        canRetryFromFailed = allowManualRetry && currentRecording != nil
+        if !canRetryFromFailed {
+            currentRecording = nil
+        }
+        deps.panel.showError(message: error.userMessage, canRetry: canRetryFromFailed, timings: timings())
+    }
+
+    /// Manual retry (`R`) from the failed state: one more ASR request reusing the in-memory audio.
+    func retry() {
+        guard machine.state == .failed, canRetryFromFailed, !manualRetryUsed, currentRecording != nil else { return }
+        manualRetryUsed = true
+        guard case .success = machine.transition(.retry) else { return }
+        canRetryFromFailed = false
+        asrMs = nil
+        let snapshot = currentConfig
+        let language = snapshot.asr.language.isEmpty ? snapshot.general.language : snapshot.asr.language
+        deps.panel.showTranscribing(asr: "", timings: timings())
+        startFinalASR(language: language, autoRetries: 0)
+    }
+
+    // MARK: LLM polish
+
+    private func beginPolishingOrReady(snapshot: ConfigSnapshot) {
+        let asrText = rawAsr
+        if let llm = deps.llm, snapshot.llm.enabled, snapshot.llm.isConfigured() {
+            guard case .success = machine.transition(.asrFinal(polish: true)) else { return }
+            polishedText = nil
+            deps.panel.showReady(asr: asrText, polished: nil, polishFailed: false, timings: timings())
+            polishTask?.cancel()
+            let startedAt = deps.now()
+            polishTask = Task { @MainActor [weak self] in
+                guard let self else { return }
+                await self.performPolish(asrText: asrText, snapshot: snapshot, llm: llm, startedAt: startedAt)
+            }
+        } else {
+            guard case .success = machine.transition(.asrFinal(polish: false)) else { return }
+            let replaced = deps.replacer.apply(asrText, stage: .llm).trimmingCharacters(in: .whitespacesAndNewlines)
+            let final = replaced.isEmpty ? asrText : replaced
+            polishedText = final
+            finalText = final
+            let reason: String
+            if deps.llm == nil { reason = "no_client" }
+            else if !snapshot.llm.enabled { reason = "disabled" }
+            else { reason = "not_configured" }
+            Log.shared.event(.info, .llm, "llm_skipped", fields: [("reason", reason)])
+            deps.panel.showReady(asr: asrText, polished: final, polishFailed: false, timings: timings())
+        }
+    }
+
+    private func performPolish(asrText: String, snapshot: ConfigSnapshot, llm: LlmPolishing, startedAt: Double) async {
+        Log.shared.event(.info, .llm, "llm_request", fields: [("model", snapshot.llm.model)])
+        let signpost = Signposts.shared.begin("llm")
+        var firstTokenRecorded = false
+        var streamed = ""
+        do {
+            let returned = try await llm.polish(
+                text: asrText,
+                config: snapshot.llm,
+                dictionary: snapshot.replacements.dictionaryTerms,
+                onDelta: { [weak self] delta in
+                    guard let self else { return }
+                    if !firstTokenRecorded {
+                        firstTokenRecorded = true
+                        let firstMs = (self.deps.now() - startedAt) * 1000.0
+                        self.llmFirstTokenMs = firstMs
+                        Signposts.shared.event("llm_first_token")
+                        Log.shared.event(.info, .llm, "llm_first_token", fields: [("ms", String(format: "%.0f", firstMs))])
+                    }
+                    streamed += delta
+                    guard self.machine.state == .polishing else { return }
+                    let display = self.deps.replacer.apply(streamed, stage: .llm).trimmingCharacters(in: .whitespacesAndNewlines)
+                    self.polishedText = display
+                    self.deps.panel.showReady(
+                        asr: asrText,
+                        polished: display.isEmpty ? nil : display,
+                        polishFailed: false,
+                        timings: self.timings()
+                    )
+                }
+            )
+            if Task.isCancelled { return }
+            guard machine.state == .polishing else { return }
+            Signposts.shared.end("llm", signpost)
+            let totalMs = (deps.now() - startedAt) * 1000.0
+            llmTotalMs = totalMs
+            let raw = returned.trimmingCharacters(in: .whitespacesAndNewlines)
+            let source = raw.isEmpty ? streamed.trimmingCharacters(in: .whitespacesAndNewlines) : raw
+            var polished = deps.replacer.apply(source, stage: .llm).trimmingCharacters(in: .whitespacesAndNewlines)
+            if polished.isEmpty || Self.isPunctuationOnly(polished) {
+                polished = asrText
+            }
+            polishedText = polished
+            finalText = polished
+            Log.shared.event(.info, .llm, "llm_final", fields: [
+                ("chars", String(polished.count)),
+                ("ms", String(format: "%.0f", totalMs)),
+            ])
+            guard case .success = machine.transition(.llmFinished) else { return }
+            deps.panel.showReady(asr: asrText, polished: polished, polishFailed: false, timings: timings())
+        } catch let error as LlmError where error == .cancelled {
+            return
+        } catch is CancellationError {
+            return
+        } catch {
+            if Task.isCancelled { return }
+            guard machine.state == .polishing else { return }
+            let totalMs = (deps.now() - startedAt) * 1000.0
+            llmTotalMs = totalMs
+            let code = (error as? LlmError)?.logName ?? "unexpected"
+            Log.shared.event(.error, .llm, "llm_failed", fields: [
+                ("code", code),
+                ("ms", String(format: "%.0f", totalMs)),
+            ])
+            finalText = asrText
+            polishedText = asrText
+            guard case .success = machine.transition(.llmFinished) else { return }
+            deps.panel.showReady(asr: asrText, polished: asrText, polishFailed: true, timings: timings())
+        }
+    }
+
+    static func isPunctuationOnly(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let allowed = CharacterSet.punctuationCharacters
+            .union(.whitespacesAndNewlines)
+            .union(.symbols)
+        return trimmed.unicodeScalars.allSatisfy { allowed.contains($0) }
+    }
+
+    // MARK: Commit / cancel
+
+    func commitPolished() {
+        guard machine.state == .ready else { return }
+        let text = finalText.isEmpty ? rawAsr : finalText
+        guard !text.isEmpty else {
+            cancel()
+            return
+        }
+        commit(text: text, method: "space", earlyFromPolishing: false)
+    }
+
+    func commitRaw() {
+        guard machine.state == .ready else { return }
+        let text = rawAsr
+        guard !text.isEmpty else {
+            cancel()
+            return
+        }
+        commit(text: text, method: "enter", earlyFromPolishing: false)
+    }
+
+    /// Space/Enter while the LLM is still streaming: commit ASR text right away, cancel LLM.
+    func commitEarlyRaw() {
+        guard machine.state == .polishing else { return }
+        polishTask?.cancel()
+        polishTask = nil
+        let text = rawAsr
+        guard !text.isEmpty else {
+            cancel()
+            return
+        }
+        commit(text: text, method: "space_early", earlyFromPolishing: true)
+    }
+
+    private func commit(text: String, method: String, earlyFromPolishing: Bool) {
+        if earlyFromPolishing {
+            guard case .success = machine.transition(.cancel) else { return }
+        } else {
+            guard case .success = machine.transition(.commit) else { return }
+        }
+        deps.panel.hide()
+        let totalMs = (asrMs ?? 0) + (llmTotalMs ?? 0)
+        Log.shared.event(.info, .ime, "commit", fields: [
+            ("chars", String(text.count)),
+            ("method", method),
+            ("ms", String(format: "%.0f", totalMs)),
+        ])
+        Signposts.shared.event("commit")
+        rawAsr = ""
+        polishedText = nil
+        finalText = ""
+        currentRecording = nil
+        silenceGate = nil
+        partialText = ""
+        lastFailureMessage = nil
+        canRetryFromFailed = false
+        let target = deps.clientProvider()
+        commitTask?.cancel()
+        commitTask = Task { @MainActor in
+            let outcome = await TextCommitter.commit(text: text, to: target)
+            if outcome.chunks == 0 {
+                Log.shared.event(.warn, .ime, "commit_no_target", fields: [("chars", String(text.count))])
+            }
+            Log.shared.event(.debug, .ime, "commit_done", fields: [("chunks", String(outcome.chunks))])
+        }
+    }
+
+    /// Esc: discard recording/result/requests and restore volume.
+    func cancel() {
+        let previous = machine.state
+        cancelActiveWork(keepDucker: false)
+        _ = machine.transition(.cancel)
+        deps.panel.hide()
+        clearSession()
+        Log.shared.event(.info, .ime, "cancelled", fields: [("state", previous.rawValue)])
+    }
+
+    /// Input source deactivated: cancel recording, drop any pending result, hide panel, stop requests.
+    func deactivate() {
+        let previous = machine.state
+        cancelActiveWork(keepDucker: false)
+        _ = machine.transition(.cancel)
+        deps.panel.hide()
+        clearSession()
+        Log.shared.event(.info, .ime, "deactivated", fields: [("state", previous.rawValue)])
+    }
+
+    /// Process termination: restore output volume synchronously and release everything.
+    func processWillExit() {
+        cancelActiveWork(keepDucker: true)
+        deps.ducker.stopDuck()
+        deps.ducker.restoreImmediately()
+        _ = machine.transition(.cancel)
+        deps.panel.hide()
+        clearSession()
+        Log.shared.event(.info, .ime, "process_will_exit")
+    }
+
+    private func cancelActiveWork(keepDucker: Bool) {
+        tickerTask?.cancel()
+        tickerTask = nil
+        if machine.state == .recording {
+            deps.audio.cancel()
+        }
+        asrTask?.cancel()
+        asrTask = nil
+        polishTask?.cancel()
+        polishTask = nil
+        if !keepDucker {
+            deps.ducker.stopDuck()
+        }
+    }
+
+    private func cleanupPendingWork() {
+        asrTask?.cancel()
+        asrTask = nil
+        polishTask?.cancel()
+        polishTask = nil
+    }
+
+    private func clearSession() {
+        partialText = ""
+        currentLevel = 0
+        rawAsr = ""
+        polishedText = nil
+        finalText = ""
+        asrMs = nil
+        llmFirstTokenMs = nil
+        llmTotalMs = nil
+        currentRecording = nil
+        silenceGate = nil
+        lastFailureMessage = nil
+        canRetryFromFailed = false
+        manualRetryUsed = false
+    }
+
+    /// Awaits the currently spawned ASR / polish / commit work (used by tests and the flow selftest).
+    func waitForCurrentWork() async {
+        if let task = asrTask { await task.value }
+        if let task = polishTask { await task.value }
+        if let task = commitTask { await task.value }
+    }
+}

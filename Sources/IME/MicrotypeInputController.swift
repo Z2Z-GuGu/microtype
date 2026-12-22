@@ -2,24 +2,73 @@ import AppKit
 import InputMethodKit
 
 final class MicrotypeInputController: IMKInputController {
-    private var stateMachine = StateMachine()
-
     override func handle(_ event: NSEvent, client sender: Any!) -> Bool {
         guard event.type == .keyDown || event.type == .keyUp else { return false }
-        let keyEvent = KeyEvent(nsEvent: event)
-        let action = HandlePolicy.decide(event: keyEvent, state: stateMachine.state, bindings: KeyBindings())
-        switch action {
-        case .passThrough:
-            return false
-        case .openSettings:
-            // IMK delivers handle() on the main thread; hop to the main actor for AppKit work.
-            MainActor.assumeIsolated {
+        nonisolated(unsafe) let unsafeEvent = event
+        nonisolated(unsafe) let unsafeSender = sender
+        return MainActor.assumeIsolated {
+            let runtime = AppRuntime.shared
+            runtime.attachClient(unsafeSender as AnyObject?)
+            let keyEvent = KeyEvent(nsEvent: unsafeEvent)
+            let action = HandlePolicy.decide(
+                event: keyEvent,
+                state: runtime.pipeline.state,
+                bindings: runtime.bindings
+            )
+            switch action {
+            case .passThrough:
+                return false
+            case .openSettings:
                 SettingsWindowController.shared.showSettings()
+                return true
+            case .triggerPressed:
+                runtime.pipeline.triggerPressed()
+                return true
+            case .cancel:
+                runtime.pipeline.cancel()
+                return true
+            case .commitPolished:
+                runtime.pipeline.commitPolished()
+                return true
+            case .commitRaw:
+                runtime.pipeline.commitRaw()
+                return true
+            case .commitEarlyRaw:
+                runtime.pipeline.commitEarlyRaw()
+                return true
+            case .retry:
+                runtime.pipeline.retry()
+                return true
+            case .consume:
+                return true
             }
-            return true
-        default:
-            // Other actions are wired to the voice pipeline in later tasks (T3.5+).
-            return true
         }
+    }
+
+    override func activateServer(_ sender: Any!) {
+        nonisolated(unsafe) let unsafeSender = sender
+        MainActor.assumeIsolated {
+            AppRuntime.shared.activate(client: unsafeSender)
+        }
+    }
+
+    override func deactivateServer(_ sender: Any!) {
+        nonisolated(unsafe) let unsafeSender = sender
+        MainActor.assumeIsolated {
+            AppRuntime.shared.deactivate(client: unsafeSender)
+        }
+    }
+
+    override func commitComposition(_ sender: Any!) {
+        MainActor.assumeIsolated {
+            AppRuntime.shared.pipeline.cancel()
+        }
+    }
+
+    override func inputControllerWillClose() {
+        MainActor.assumeIsolated {
+            AppRuntime.shared.deactivate(client: nil)
+        }
+        super.inputControllerWillClose()
     }
 }

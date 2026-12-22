@@ -20,6 +20,21 @@ enum AsrError: Error, Equatable, Sendable {
         }
     }
 
+    var logName: String {
+        switch self {
+        case .notConfigured: return "not_configured"
+        case .invalidURL: return "invalid_url"
+        case .unauthorized(let status): return "unauthorized_\(status)"
+        case .http(let status): return "http_\(status)"
+        case .timeout: return "timeout"
+        case .network: return "network"
+        case .emptyResult: return "empty_result"
+        case .tooLarge: return "too_large"
+        case .invalidResponse: return "invalid_response"
+        case .cancelled: return "cancelled"
+        }
+    }
+
     var userMessage: String {
         switch self {
         case .notConfigured: return "ASR 未配置：按 v 打开设置填写服务"
