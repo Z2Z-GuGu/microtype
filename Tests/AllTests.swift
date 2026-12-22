@@ -9,5 +9,6 @@ func allTests() -> [TestCase] {
     tests += PanelLayoutTests.all
     tests += ConfigParseTests.all
     tests += ConfigReloadTests.all
+    tests += ConfigFirstRunTests.all
     return tests
 }

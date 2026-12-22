@@ -40,6 +40,20 @@ func runSelfTestConfig() -> Int32 {
     }
     print("defaults dir: \(defaultsDir.path)")
 
+    // 0. First-run generation: create missing config files (never overwrite existing ones).
+    let created = ConfigStore.generateDefaultsIfNeeded(configDir: AppPaths.configDir(), defaultsDir: defaultsDir)
+    if created.isEmpty {
+        print("config files: all present (no file created)")
+    } else {
+        print("config files created: \(created.joined(separator: ", "))")
+    }
+    for file in ConfigFile.allCases {
+        let url = AppPaths.configDir().appendingPathComponent(file.rawValue)
+        if let perms = ConfigStore.filePermissions(url) {
+            print(String(format: "permissions %@: %03o", file.rawValue, perms))
+        }
+    }
+
     // 1. Shipped defaults: parse cleanly and survive parse -> serialize -> parse.
     for file in ConfigFile.allCases {
         let path = defaultsDir.appendingPathComponent(file.rawValue)
@@ -61,7 +75,8 @@ func runSelfTestConfig() -> Int32 {
     for file in ConfigFile.allCases {
         let url = AppPaths.configDir().appendingPathComponent(file.rawValue)
         guard let text = ConfigStore.readText(url) else {
-            print("note: \(file.rawValue) not present yet (defaults will be generated on first start)")
+            print("FAIL: \(file.rawValue) could not be generated")
+            failed = true
             continue
         }
         let issues = parseIssues(text: text, file: file)
