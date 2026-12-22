@@ -13,6 +13,10 @@ func runSelfTest(subcommand: String) -> Int32 {
         return runSelfTestVolume()
     case "asr":
         return runSelfTestAsr()
+    case "llm":
+        return runSelfTestLlm()
+    case "flow":
+        return runSelfTestFlow()
     default:
         print("selftest \(subcommand): not implemented yet")
         return 1
@@ -85,6 +89,189 @@ func runSelfTestAsr() -> Int32 {
     case .failure(let error):
         print(String(format: "asr: duration_ms=%.0f error=%@", ms, error.logName))
         print("FAIL asr: \(error.userMessage)")
+        return 1
+    }
+}
+
+// MARK: Deterministic dry-run flow (logcheck target; never records audio or sends requests)
+
+@MainActor
+private final class FlowPanel: PanelPresenting {
+    func showRecording(level: Float, duration: Double, at cursorRect: NSRect?) {}
+    func updateRecording(level: Float, duration: Double, partial: String) {}
+    func showTranscribing(asr: String, timings: PanelTimings) {}
+    func showReady(asr: String, polished: String?, polishFailed: Bool, timings: PanelTimings) {}
+    func showError(message: String, canRetry: Bool, timings: PanelTimings) {}
+    func hide() {}
+}
+
+@MainActor
+private final class FlowAudio: AudioCapturing {
+    private let pcm = Array(repeating: Int16(1_200), count: 1_600)
+    func start(
+        config: GeneralConfig,
+        onLevel: @escaping @MainActor @Sendable (Float) -> Void,
+        onLimitReached: @escaping @MainActor @Sendable () -> Void
+    ) throws {}
+    func stop() -> AudioRecordingResult {
+        AudioRecordingResult(pcm: pcm, sampleRate: 16_000, durationMs: 100, bytes: pcm.count * 2)
+    }
+    func cancel() {}
+    func snapshotPCM() -> [Int16] { pcm }
+}
+
+@MainActor
+private final class FlowDucker: VolumeDucking {
+    func startDuck(ratio: Float, rampMs: Double) {
+        Log.shared.event(.info, .volume, "volume_duck_started", fields: [("ratio", String(format: "%.2f", ratio))])
+    }
+    func stopDuck() {}
+    func restoreImmediately() {}
+    func finishRestore() {
+        Log.shared.event(.info, .volume, "volume_restored", fields: [("source", "flow_selftest")])
+    }
+}
+
+@MainActor
+private final class FlowAsr: AsrTranscribing {
+    func transcribe(wav: Data, config: AsrConfig, language: String?) async throws -> String {
+        return "流程测试文本"
+    }
+}
+
+@MainActor
+private final class FlowLlm: LlmPolishing {
+    func polish(
+        text: String,
+        config: LlmConfig,
+        dictionary: [String],
+        onDelta: @escaping @MainActor (String) -> Void
+    ) async throws -> String {
+        onDelta("流程润色")
+        onDelta("完成")
+        return "流程润色完成"
+    }
+}
+
+@MainActor
+private final class FlowClient: TextInserting {
+    private(set) var inserted: [String] = []
+    func cursorRect() -> NSRect? { nil }
+    func insert(_ text: String, replacementRange: NSRange) { inserted.append(text) }
+}
+
+@MainActor
+func runSelfTestFlow() -> Int32 {
+    let runId = "flow-" + String(UUID().uuidString.prefix(8))
+    Log.shared.setRunId(runId)
+    print("FLOW_RUN_ID=\(runId)")
+
+    var config = ConfigSnapshot()
+    config.asr.apiKey = "sk-flow-selftest"
+    config.asr.baseUrl = "https://flow.invalid/v1"
+    config.llm.apiKey = "sk-flow-selftest"
+    config.llm.baseUrl = "https://flow.invalid/v1"
+    config.llm.model = "flow-model"
+    config.general.partialIntervalMs = 0
+    config.debug.panelShowsTiming = true
+
+    let panel = FlowPanel()
+    let audio = FlowAudio()
+    let ducker = FlowDucker()
+    let asr = FlowAsr()
+    let llm = FlowLlm()
+    let client = FlowClient()
+    let replacer = Replacer(rules: config.replacements.rules)
+    let pipeline = VoicePipeline(dependencies: .init(
+        panel: panel,
+        audio: audio,
+        ducker: ducker,
+        asr: asr,
+        llm: llm,
+        replacer: replacer,
+        configProvider: { config },
+        clientProvider: { client },
+        secureInputProvider: { false }
+    ))
+
+    pipeline.triggerPressed()
+    pipeline.triggerReleased()
+    let deadline = Date().addingTimeInterval(5)
+    while pipeline.state != .ready && Date() < deadline {
+        RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
+    }
+    guard pipeline.state == .ready else {
+        print("FAIL flow: pipeline did not reach ready (state=\(pipeline.state.rawValue))")
+        return 1
+    }
+    pipeline.commitPolished()
+    ducker.finishRestore()
+    let commitDeadline = Date().addingTimeInterval(5)
+    while client.inserted.isEmpty && Date() < commitDeadline {
+        RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
+    }
+    guard client.inserted == ["流程润色完成"] else {
+        print("FAIL flow: unexpected commit \(client.inserted)")
+        return 1
+    }
+    print("flow: committed chars=\(client.inserted[0].count) events=hold_began..commit..volume_restored")
+    print("selftest flow OK")
+    return 0
+}
+
+@MainActor
+func runSelfTestLlm() -> Int32 {
+    let snapshot = ConfigManager(watch: false).snapshot
+    guard snapshot.llm.enabled, snapshot.llm.isConfigured() else {
+        print("SKIP llm: LLM 已禁用或 api_key 未配置（在 llm.toml 填写 api_key 或 api_key_env）")
+        return 0
+    }
+    let sample = "呃那个我们明天上午十点开会吧"
+    let client = OpenAiCompatLlm()
+    let clock = ProcessInfo.processInfo.systemUptime
+    let firstTokenMs = SelfTestBox<Double>()
+    let result = SelfTestBox<Result<String, LlmError>>()
+    let config = snapshot.llm
+    let dictionary = snapshot.replacements.dictionaryTerms
+    Task { @MainActor in
+        do {
+            let text = try await client.polish(
+                text: sample,
+                config: config,
+                dictionary: dictionary,
+                onDelta: { _ in
+                    if firstTokenMs.value == nil {
+                        firstTokenMs.value = (ProcessInfo.processInfo.systemUptime - clock) * 1000.0
+                    }
+                }
+            )
+            result.value = .success(text)
+        } catch let error as LlmError {
+            result.value = .failure(error)
+        } catch {
+            result.value = .failure(.network(error.localizedDescription))
+        }
+    }
+    while result.value == nil {
+        RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.02))
+    }
+    let totalMs = (ProcessInfo.processInfo.systemUptime - clock) * 1000.0
+    switch result.value! {
+    case .success(let text):
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let first = firstTokenMs.value ?? totalMs
+        print(String(format: "llm: first_token_ms=%.0f total_ms=%.0f", first, totalMs))
+        print("llm: input=\(sample)")
+        print("llm: output=\(trimmed)")
+        guard !trimmed.isEmpty else {
+            print("FAIL llm: empty output")
+            return 1
+        }
+        print("selftest llm OK")
+        return 0
+    case .failure(let error):
+        print(String(format: "llm: total_ms=%.0f error=%@", totalMs, error.logName))
+        print("FAIL llm: \(error)")
         return 1
     }
 }
