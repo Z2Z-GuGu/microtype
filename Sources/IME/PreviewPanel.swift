@@ -49,7 +49,7 @@ final class PreviewPanel: NSPanel {
 
     func show(mode: PreviewMode, at cursorRect: NSRect) {
         self.cursorRect = cursorRect
-        apply(mode)
+        apply(mode, force: true)
     }
 
     func update(mode: PreviewMode) {
@@ -60,15 +60,23 @@ final class PreviewPanel: NSPanel {
         apply(.hidden)
     }
 
-    private func apply(_ newMode: PreviewMode) {
+    private func apply(_ newMode: PreviewMode, force: Bool = false) {
         let oldMode = mode
         mode = newMode
         if newMode == .hidden {
-            orderOut(nil)
+            if oldMode != .hidden {
+                orderOut(nil)
+            }
+            return
+        }
+        let size = PanelLayout.windowSize(contentHeight: newMode.panelHeight)
+        // The panel is refreshed at 20 Hz while recording, but levels are quantized to the 8
+        // meter segments and text only changes when ASR/LLM produce new output. Bail out before
+        // touching AppKit or querying screens when nothing visible changed.
+        if !force, oldMode == newMode, isVisible, canvas.frame.size == size {
             return
         }
         ignoresMouseEvents = false
-        let size = PanelLayout.windowSize(contentHeight: newMode.panelHeight)
         let origin = PanelLayout.origin(cursorRect: cursorRect, panelSize: size, screenFrames: screenFramesProvider())
         let targetFrame = NSRect(origin: origin, size: size)
         // Never force a synchronous display here: audio level updates arrive 20 times a second
@@ -123,7 +131,9 @@ final class PreviewPanel: NSPanel {
 final class PreviewCanvasView: NSView {
     weak var panel: PreviewPanel?
     var mode: PreviewMode = .hidden {
-        didSet { needsDisplay = true }
+        didSet {
+            if oldValue != mode { needsDisplay = true }
+        }
     }
     var onMicClick: (() -> Void)?
     var onGearClick: (() -> Void)?
@@ -180,9 +190,10 @@ final class PreviewCanvasView: NSView {
         switch mode {
         case .hidden:
             break
-        case .recording(let level, _, let optimized, let pending):
+        case .recording(let level, _, let prefix, let optimized, let pending):
             drawHeader(level: level)
             drawText(
+                prefix: prefix,
                 optimized: optimized,
                 pending: pending,
                 showCursor: true,
@@ -284,9 +295,38 @@ final class PreviewCanvasView: NSView {
         )
     }
 
-    /// Draws `optimized` (with the #7BF1A8 bottom-2/5 band) followed by `pending` plain,
+    /// Joins `prefix` + `optimized` + `pending` with the same ASCII-word spacing rule used by
+    /// the layout estimator and returns the character range of `optimized` for highlighting.
+    static func joinedText(
+        prefix: String,
+        optimized: String,
+        pending: String,
+        cursor: Bool
+    ) -> (text: String, optimizedRange: NSRange) {
+        var text = ""
+        var range = NSRange(location: NSNotFound, length: 0)
+        func appendPart(_ part: String, highlight: Bool) {
+            guard !part.isEmpty else { return }
+            if !text.isEmpty, TextJoiner.needsSpace(between: text, and: part) {
+                text += " "
+            }
+            let start = (text as NSString).length
+            text += part
+            if highlight {
+                range = NSRange(location: start, length: (part as NSString).length)
+            }
+        }
+        appendPart(prefix, highlight: false)
+        appendPart(optimized, highlight: true)
+        appendPart(pending, highlight: false)
+        if cursor { text += "_" }
+        return (text, range)
+    }
+
+    /// Draws `prefix` plain, `optimized` (with the #7BF1A8 bottom-2/5 band) and `pending` plain,
     /// optionally appending the "_" typing cursor.
     private func drawText(
+        prefix: String = "",
         optimized: String,
         pending: String,
         showCursor: Bool,
@@ -294,15 +334,14 @@ final class PreviewCanvasView: NSView {
         color: NSColor,
         textRect rect: NSRect
     ) {
-        let combined = TextJoiner.joinPair(optimized, pending)
-        let shown = combined + (showCursor ? "_" : "")
-        guard !shown.isEmpty else { return }
+        let rendered = Self.joinedText(prefix: prefix, optimized: optimized, pending: pending, cursor: showCursor)
+        guard !rendered.text.isEmpty else { return }
 
         let font = NSFont.systemFont(ofSize: PanelLayout.textFontSize, weight: .regular)
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineBreakMode = .byWordWrapping
         paragraph.lineSpacing = 3
-        let attributed = NSAttributedString(string: shown, attributes: [
+        let attributed = NSAttributedString(string: rendered.text, attributes: [
             .font: font,
             .foregroundColor: color,
             .paragraphStyle: paragraph,
@@ -320,31 +359,35 @@ final class PreviewCanvasView: NSView {
         let glyphRange = layout.glyphRange(for: container)
         guard glyphRange.length > 0 else { return }
 
-        if highlightOptimized && !optimized.isEmpty {
-            let characterLength = min((optimized as NSString).length, (combined as NSString).length)
-            if characterLength > 0 {
-                let characterRange = NSRange(location: 0, length: characterLength)
-                let highlightGlyphs = layout.glyphRange(forCharacterRange: characterRange, actualCharacterRange: nil)
-                Self.accentColor.setFill()
-                layout.enumerateLineFragments(forGlyphRange: highlightGlyphs) { _, _, _, lineGlyphRange, _ in
-                    let intersection = NSIntersectionRange(lineGlyphRange, highlightGlyphs)
-                    guard intersection.length > 0 else { return }
-                    let glyphBox = layout.boundingRect(forGlyphRange: intersection, in: container)
-                    let bandHeight = glyphBox.height * 0.4
-                    let band = NSRect(
-                        x: rect.minX + glyphBox.minX,
-                        y: rect.minY + glyphBox.minY + glyphBox.height - bandHeight,
-                        width: glyphBox.width,
-                        height: bandHeight
-                    )
-                    NSBezierPath(roundedRect: band, xRadius: 1.5, yRadius: 1.5).fill()
-                }
+        if highlightOptimized, rendered.optimizedRange.location != NSNotFound, rendered.optimizedRange.length > 0 {
+            let highlightGlyphs = layout.glyphRange(forCharacterRange: rendered.optimizedRange, actualCharacterRange: nil)
+            Self.accentColor.setFill()
+            layout.enumerateLineFragments(forGlyphRange: highlightGlyphs) { _, _, _, lineGlyphRange, _ in
+                let intersection = NSIntersectionRange(lineGlyphRange, highlightGlyphs)
+                guard intersection.length > 0 else { return }
+                let glyphBox = layout.boundingRect(forGlyphRange: intersection, in: container)
+                let bandHeight = glyphBox.height * 0.4
+                let band = NSRect(
+                    x: rect.minX + glyphBox.minX,
+                    y: rect.minY + glyphBox.minY + glyphBox.height - bandHeight,
+                    width: glyphBox.width,
+                    height: bandHeight
+                )
+                NSBezierPath(roundedRect: band, xRadius: 1.5, yRadius: 1.5).fill()
             }
         }
         layout.drawGlyphs(forGlyphRange: glyphRange, at: NSPoint(x: rect.minX, y: rect.minY))
     }
 
+    private static var symbolCache: [String: NSImage] = [:]
+
     private func drawSymbol(_ name: String, in rect: NSRect, color: NSColor, pointSize: CGFloat, weight: NSFont.Weight) {
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let key = "\(name)|\(pointSize)|\(weight.rawValue)|\(rect.size.width)x\(rect.size.height)|\(isDark ? "dark" : "light")"
+        if let cached = Self.symbolCache[key] {
+            cached.draw(in: rect)
+            return
+        }
         guard let symbol = NSImage(systemSymbolName: name, accessibilityDescription: nil) else { return }
         let configuration = NSImage.SymbolConfiguration(pointSize: pointSize, weight: weight)
         let image = symbol.withSymbolConfiguration(configuration) ?? symbol
@@ -354,6 +397,7 @@ final class PreviewCanvasView: NSView {
             drawRect.fill(using: .sourceAtop)
             return true
         }
+        Self.symbolCache[key] = tinted
         tinted.draw(in: rect)
     }
 

@@ -29,7 +29,7 @@ func defaultFileText(_ file: ConfigFile) -> String? {
 }
 
 @MainActor
-final class SelfTestBox<T> {
+final class SelfTestBox<T>: @unchecked Sendable {
     var value: T?
 }
 
@@ -46,10 +46,22 @@ func runSelfTestAsr() -> Int32 {
         return 0
     }
     let engine = AudioCaptureEngine()
+    let startFailure = SelfTestBox<AudioCaptureError>()
     do {
-        try engine.start(config: snapshot.general, onLevel: { _ in }, onLimitReached: {})
+        try engine.start(
+            config: snapshot.general,
+            onLevel: { _ in },
+            onLimitReached: {},
+            onStartFailed: { startFailure.value = $0 }
+        )
     } catch {
         let message = (error as? AudioCaptureError)?.errorDescription ?? error.localizedDescription
+        print("FAIL asr: 录音启动失败: \(message)")
+        return 1
+    }
+    pumpRunLoop(0.2)
+    if let failure = startFailure.value {
+        let message = failure.errorDescription ?? "\(failure)"
         print("FAIL asr: 录音启动失败: \(message)")
         return 1
     }
@@ -97,8 +109,8 @@ func runSelfTestAsr() -> Int32 {
 
 @MainActor
 private final class FlowPanel: PanelPresenting {
-    func showRecording(level: Float, duration: Double, at cursorRect: NSRect?) {}
-    func updateRecording(level: Float, duration: Double, optimized: String, pending: String) {}
+    func showRecording(level: Float, duration: Double, prefix: String, at cursorRect: NSRect?) {}
+    func updateRecording(level: Float, duration: Double, prefix: String, optimized: String, pending: String) {}
     func showTranscribing(asr: String, timings: PanelTimings) {}
     func showReady(asr: String, polished: String?, polishFailed: Bool, timings: PanelTimings) {}
     func showError(message: String, canRetry: Bool, timings: PanelTimings) {}
@@ -111,7 +123,8 @@ private final class FlowAudio: AudioCapturing {
     func start(
         config: GeneralConfig,
         onLevel: @escaping @MainActor @Sendable (Float) -> Void,
-        onLimitReached: @escaping @MainActor @Sendable () -> Void
+        onLimitReached: @escaping @MainActor @Sendable () -> Void,
+        onStartFailed: @escaping @MainActor @Sendable (AudioCaptureError) -> Void
     ) throws {}
     func stop() -> AudioRecordingResult {
         AudioRecordingResult(pcm: pcm, sampleRate: 16_000, durationMs: 100, bytes: pcm.count * 2)

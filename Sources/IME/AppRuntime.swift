@@ -10,13 +10,17 @@ final class AppRuntime {
     let configManager: ConfigManager
     let panel: PreviewPanel
     let audio: AudioCaptureEngine
-    let ducker: DuckerSession
+    let ducker: BackgroundDuckerSession
     let asr: OpenAiCompatAsr
     let llm: OpenAiCompatLlm
     let replacer: Replacer
     private let bridge = ClientBridge()
     private(set) var pipeline: VoicePipeline!
     private let holdMonitor = HoldKeyMonitor()
+    /// The input controller whose client currently has focus. Used to refresh the caret client
+    /// right before a hold-key recording starts (focus can change without any key event going
+    /// through `handle`, e.g. clicking into another window and holding Shift directly).
+    private weak var activeController: MicrotypeInputController?
     private var appliedTrigger: TriggerSpec
     private var appliedHoldMs: Double
     private var signalSources: [DispatchSourceSignal] = []
@@ -34,7 +38,7 @@ final class AppRuntime {
         self.configManager = configManager
         self.panel = PreviewPanel()
         self.audio = AudioCaptureEngine()
-        self.ducker = DuckerSession()
+        self.ducker = BackgroundDuckerSession()
         self.asr = OpenAiCompatAsr()
         self.llm = OpenAiCompatLlm()
         let snapshot = configManager.snapshot
@@ -103,10 +107,12 @@ final class AppRuntime {
             guard let self, self.isActive else { return }
             switch event {
             case .holdBegan:
+                self.refreshClientFromActiveController()
                 self.pipeline.triggerPressed()
             case .holdEnded:
                 self.pipeline.triggerReleased()
             case .togglePressed:
+                self.refreshClientFromActiveController()
                 self.pipeline.triggerPressed()
             }
         }
@@ -135,11 +141,22 @@ final class AppRuntime {
         startHoldMonitor()
     }
 
-    func attachClient(_ client: Any?) {
+    func attachClient(_ client: Any?, controller: MicrotypeInputController? = nil) {
+        if let controller { activeController = controller }
         bridge.client = client as AnyObject?
     }
 
-    func activate(client: Any?) {
+    /// Refreshes the caret client from the currently active input controller. Called from the
+    /// hold-event callback before recording starts so a stale client from the previously
+    /// focused window cannot drag the preview panel to an old caret position.
+    func refreshClientFromActiveController() {
+        if let controller = activeController, let client = controller.currentClientObject() {
+            bridge.client = client
+        }
+    }
+
+    func activate(controller: MicrotypeInputController? = nil, client: Any?) {
+        if let controller { activeController = controller }
         bridge.client = client as AnyObject?
         isActive = true
         let stateBefore = pipeline.state
@@ -162,7 +179,14 @@ final class AppRuntime {
         }
     }
 
-    func deactivate(client: Any?) {
+    func deactivate(controller: MicrotypeInputController? = nil, client: Any?) {
+        if let controller, let active = activeController, active !== controller {
+            // A late deactivateServer from an older controller must not tear down the newly
+            // focused controller's client/recording.
+            Log.shared.event(.debug, .ime, "stale_deactivate_ignored")
+            return
+        }
+        activeController = nil
         isActive = false
         pipeline.deactivate()
         holdMonitor.stop()
@@ -174,6 +198,7 @@ final class AppRuntime {
 
     func processWillExit() {
         isActive = false
+        activeController = nil
         pipeline.processWillExit()
         holdMonitor.stop()
         usingDegradedToggle = false
@@ -195,6 +220,46 @@ final class AppRuntime {
             source.resume()
             signalSources.append(source)
         }
+    }
+}
+
+/// Runs the whole volume ducking state machine (CoreAudio HAL queries and volume writes) on a
+/// private serial queue so a slow Bluetooth/aggregate output device can never block the main
+/// thread or the input method's key event stream.
+@MainActor
+final class BackgroundDuckerSession: VolumeDucking {
+    private let queue: DispatchQueue
+    private let session: DuckerSession
+
+    init() {
+        let q = DispatchQueue(label: "com.microtype.volume.ducker", qos: .utility)
+        self.queue = q
+        self.session = DuckerSession(volume: CoreAudioVolume(), scheduler: DispatchDuckerScheduler(queue: q))
+    }
+
+    func startDuck(ratio: Float, rampMs: Double) {
+        let session = self.session
+        queue.async {
+            _ = session.start(ratio: ratio, rampMs: rampMs)
+        }
+    }
+
+    func stopDuck() {
+        let session = self.session
+        queue.async {
+            session.stop()
+        }
+    }
+
+    func restoreImmediately() {
+        let session = self.session
+        let done = DispatchSemaphore(value: 0)
+        queue.async {
+            session.restoreImmediately()
+            done.signal()
+        }
+        // Process exit path only: bounded wait so a wedged HAL cannot prevent quitting.
+        _ = done.wait(timeout: .now() + 0.4)
     }
 }
 

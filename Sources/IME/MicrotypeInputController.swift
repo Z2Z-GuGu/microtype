@@ -7,10 +7,11 @@ final class MicrotypeInputController: IMKInputController {
         guard event.type == .keyDown || event.type == .keyUp else { return false }
         nonisolated(unsafe) let unsafeEvent = event
         nonisolated(unsafe) let unsafeSender = sender
+        nonisolated(unsafe) let unsafeSelf = self
         nonisolated(unsafe) let fallbackClient = self.client() as AnyObject?
         return MainActor.assumeIsolated {
             let runtime = AppRuntime.shared
-            runtime.attachClient((unsafeSender as AnyObject?) ?? fallbackClient)
+            runtime.attachClient((unsafeSender as AnyObject?) ?? fallbackClient, controller: unsafeSelf)
             let keyEvent = KeyEvent(nsEvent: unsafeEvent)
             let action = HandlePolicy.decide(
                 event: keyEvent,
@@ -52,17 +53,26 @@ final class MicrotypeInputController: IMKInputController {
 
     override func activateServer(_ sender: Any!) {
         nonisolated(unsafe) let unsafeSender = sender
+        nonisolated(unsafe) let unsafeSelf = self
         nonisolated(unsafe) let fallbackClient = self.client() as AnyObject?
         MainActor.assumeIsolated {
-            AppRuntime.shared.activate(client: (unsafeSender as AnyObject?) ?? fallbackClient)
+            AppRuntime.shared.activate(controller: unsafeSelf, client: (unsafeSender as AnyObject?) ?? fallbackClient)
         }
     }
 
     override func deactivateServer(_ sender: Any!) {
         nonisolated(unsafe) let unsafeSender = sender
+        nonisolated(unsafe) let unsafeSelf = self
         MainActor.assumeIsolated {
-            AppRuntime.shared.deactivate(client: unsafeSender)
+            AppRuntime.shared.deactivate(controller: unsafeSelf, client: unsafeSender)
         }
+    }
+
+    /// Current IMK client for this controller instance (used to refresh the caret client
+    /// right before a hold-key recording starts).
+    func currentClientObject() -> AnyObject? {
+        if let sender = client() { return sender as AnyObject }
+        return nil
     }
 
     override func commitComposition(_ sender: Any!) {
@@ -110,8 +120,9 @@ final class MicrotypeInputController: IMKInputController {
     }
 
     override func inputControllerWillClose() {
+        nonisolated(unsafe) let unsafeSelf = self
         MainActor.assumeIsolated {
-            AppRuntime.shared.deactivate(client: nil)
+            AppRuntime.shared.deactivate(controller: unsafeSelf, client: nil)
         }
         super.inputControllerWillClose()
     }

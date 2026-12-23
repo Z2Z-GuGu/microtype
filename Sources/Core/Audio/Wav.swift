@@ -18,8 +18,14 @@ enum WavBuilder {
         appendUInt16(16, to: &data)             // bits per sample
         appendASCII("data", to: &data)
         appendUInt32(dataSize, to: &data)
-        for sample in pcm {
-            appendUInt16(UInt16(bitPattern: sample), to: &data)
+        guard !pcm.isEmpty else { return data }
+        // Bulk-copy little-endian PCM16 samples instead of appending two bytes per sample;
+        // long recordings are rebuilt on every partial tick, so this must stay near-memcpy.
+        pcm.withUnsafeBufferPointer { buffer in
+            guard let base = buffer.baseAddress else { return }
+            base.withMemoryRebound(to: UInt8.self, capacity: buffer.count * 2) { bytes in
+                data.append(bytes, count: buffer.count * 2)
+            }
         }
         return data
     }

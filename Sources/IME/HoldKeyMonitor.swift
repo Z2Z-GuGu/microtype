@@ -10,6 +10,7 @@ final class HoldTapEngine: @unchecked Sendable {
     private let holdMs: Double
     private let timerQueue = DispatchQueue(label: "com.microtype.holdkey.timer")
     private let onEvent: @MainActor @Sendable (HoldEvent) -> Void
+    private var port: CFMachPort?
 
     init(trigger: TriggerSpec, holdMs: Double, mode: HoldKeyDetector.Mode, onEvent: @escaping @MainActor @Sendable (HoldEvent) -> Void) {
         self.detector = HoldKeyDetector(trigger: trigger, holdMs: holdMs, mode: mode)
@@ -19,6 +20,12 @@ final class HoldTapEngine: @unchecked Sendable {
 
     private static func nowMs() -> Double {
         ProcessInfo.processInfo.systemUptime * 1000.0
+    }
+
+    func setPort(_ port: CFMachPort?) {
+        lock.lock()
+        self.port = port
+        lock.unlock()
     }
 
     func setMode(_ mode: HoldKeyDetector.Mode) {
@@ -45,6 +52,19 @@ final class HoldTapEngine: @unchecked Sendable {
     }
 
     func handleTapEvent(type: CGEventType, event: CGEvent) {
+        // The window server disables a tap that timed out or was disabled by the user; without
+        // re-enabling it hold-to-talk silently stops until the input source is reactivated.
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            lock.lock()
+            let port = self.port
+            detector.reset()
+            lock.unlock()
+            if let port {
+                CGEvent.tapEnable(tap: port, enable: true)
+                Log.shared.event(.warn, .ime, "holdkey_tap_reenabled", fields: [("type", String(type.rawValue))])
+            }
+            return
+        }
         let now = Self.nowMs()
         var events: [HoldEvent] = []
         var shouldScheduleTimer = false
@@ -181,6 +201,7 @@ final class HoldKeyMonitor {
         self.machPort = port
         self.runLoopSource = source
         self.engine = newEngine
+        newEngine.setPort(port)
         isRunning = true
         if isDegraded {
             Log.shared.event(.warn, .ime, "holdkey_degraded", fields: [("reason", "no_input_monitoring")])
@@ -191,6 +212,7 @@ final class HoldKeyMonitor {
     }
 
     func stop() {
+        engine?.setPort(nil)
         if let port = machPort {
             CGEvent.tapEnable(tap: port, enable: false)
             if let source = runLoopSource {

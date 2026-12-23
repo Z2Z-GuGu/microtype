@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import InputMethodKit
 
 /// Grapheme-safe splitting for long commits (default 2000 characters per chunk).
@@ -83,6 +84,94 @@ enum CaretGeometry {
     }
 }
 
+/// Fallback caret provider: queries the system-wide focused UI element through Accessibility
+/// (`AXSelectedTextRange` + `AXBoundsForRange`). Used only when the IMK client cannot report a
+/// usable caret rect. Returns nil quickly when Accessibility permission is not granted; every
+/// call has a short messaging timeout so a hung target app cannot stall the IME.
+enum AccessibilityCaret {
+    static let messagingTimeout: Float = 0.12
+
+    static func caretRect(screenFrames: [NSRect]) -> NSRect? {
+        guard AXIsProcessTrusted() else { return nil }
+        let system = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(system, messagingTimeout)
+        guard let focusedValue = copyAttribute(system, kAXFocusedUIElementAttribute),
+              CFGetTypeID(focusedValue) == AXUIElementGetTypeID() else { return nil }
+        let focused = unsafeDowncast(focusedValue, to: AXUIElement.self)
+        AXUIElementSetMessagingTimeout(focused, messagingTimeout)
+        guard let rangeValue = copyAttribute(focused, kAXSelectedTextRangeAttribute),
+              let range = cfRange(from: rangeValue) else { return nil }
+        let caretEnd = range.location + max(0, range.length)
+        var probes: [CFRange] = [
+            CFRange(location: caretEnd, length: 0),
+            CFRange(location: max(0, caretEnd - 1), length: 1),
+            CFRange(location: range.location, length: max(1, range.length)),
+        ]
+        if caretEnd == 0 {
+            probes = [CFRange(location: 0, length: 1), CFRange(location: 0, length: 0)]
+        }
+        for probe in probes {
+            guard let axRect = boundsForRange(focused, range: probe) else { continue }
+            let cocoa = cocoaRect(fromAX: axRect)
+            if let valid = CaretGeometry.normalized(cocoa, screenFrames: screenFrames) {
+                return valid
+            }
+        }
+        return nil
+    }
+
+    /// Converts Quartz global display coordinates (origin top-left of the primary display,
+    /// y grows downward) into Cocoa screen coordinates (origin bottom-left).
+    static func cocoaRect(fromAX rect: CGRect) -> NSRect {
+        let primaryHeight = NSScreen.screens.first(where: { $0.frame.origin == .zero })?.frame.height
+            ?? NSScreen.screens.first?.frame.height ?? 0
+        return NSRect(
+            x: rect.origin.x,
+            y: primaryHeight - rect.origin.y - rect.height,
+            width: rect.width,
+            height: rect.height
+        )
+    }
+
+    private static func copyAttribute(_ element: AXUIElement, _ attribute: String) -> CFTypeRef? {
+        var value: CFTypeRef?
+        let status = AXUIElementCopyAttributeValue(element, attribute as CFString, &value)
+        guard status == .success, let value else { return nil }
+        return value
+    }
+
+    private static func boundsForRange(_ element: AXUIElement, range: CFRange) -> CGRect? {
+        var mutableRange = range
+        guard let parameter = AXValueCreate(.cfRange, &mutableRange) else { return nil }
+        var value: CFTypeRef?
+        let status = AXUIElementCopyParameterizedAttributeValue(
+            element,
+            kAXBoundsForRangeParameterizedAttribute as CFString,
+            parameter,
+            &value
+        )
+        guard status == .success, let value else { return nil }
+        return cgRect(from: value)
+    }
+
+    private static func cfRange(from value: CFTypeRef) -> CFRange? {
+        guard CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
+        let axValue = unsafeDowncast(value, to: AXValue.self)
+        var range = CFRange()
+        guard AXValueGetValue(axValue, .cfRange, &range) else { return nil }
+        return range
+    }
+
+    private static func cgRect(from value: CFTypeRef) -> CGRect? {
+        guard CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
+        let axValue = unsafeDowncast(value, to: AXValue.self)
+        guard AXValueGetType(axValue) == .cgRect else { return nil }
+        var rect = CGRect.zero
+        guard AXValueGetValue(axValue, .cgRect, &rect) else { return nil }
+        return rect
+    }
+}
+
 /// Adapts the IMK client object (`IMKTextInput` / `NSTextInputClient`) to `TextInserting`.
 @MainActor
 final class ClientBridge: TextInserting {
@@ -90,40 +179,51 @@ final class ClientBridge: TextInserting {
     /// and a weak reference can vanish before the first hold-key recording starts.
     var client: AnyObject?
 
+    /// Index used as the insertion caret. For a non-empty selection macOS inserts at the end;
+    /// never silently fall back to index 0 (start of the document), which lands the panel far
+    /// from the caret in long text fields.
+    static func candidateIndices(selected: NSRange) -> [Int] {
+        guard selected.location != NSNotFound else { return [0] }
+        let end = selected.location + max(0, selected.length)
+        guard selected.length > 0 else { return [selected.location] }
+        return [end, selected.location]
+    }
+
     func cursorRect() -> NSRect? {
         let screens = NSScreen.screens.map { $0.frame }
         if let input = client as? IMKTextInput {
             let selected = input.selectedRange()
-            let index = selected.location == NSNotFound ? 0 : selected.location
-            var candidates: [NSRect] = []
-            candidates.append(input.firstRect(forCharacterRange: NSRange(location: index, length: 0), actualRange: nil))
-            if index != 0 {
-                candidates.append(input.firstRect(forCharacterRange: NSRange(location: 0, length: 0), actualRange: nil))
-            }
-            var lineRect = NSRect.zero
-            _ = input.attributes(forCharacterIndex: index, lineHeightRectangle: &lineRect)
-            candidates.append(lineRect)
-            if index != 0 {
-                lineRect = .zero
-                _ = input.attributes(forCharacterIndex: 0, lineHeightRectangle: &lineRect)
-                candidates.append(lineRect)
-            }
-            for candidate in candidates {
-                if let rect = CaretGeometry.normalized(candidate, screenFrames: screens) { return rect }
+            for index in Self.candidateIndices(selected: selected) {
+                let range = NSRange(location: index, length: 0)
+                let first = input.firstRect(forCharacterRange: range, actualRange: nil)
+                if let rect = CaretGeometry.normalized(first, screenFrames: screens) {
+                    Log.shared.event(.debug, .ime, "caret_source", fields: [("source", "imk_firstRect")])
+                    return rect
+                }
+                var lineRect = NSRect.zero
+                _ = input.attributes(forCharacterIndex: index, lineHeightRectangle: &lineRect)
+                if let rect = CaretGeometry.normalized(lineRect, screenFrames: screens) {
+                    Log.shared.event(.debug, .ime, "caret_source", fields: [("source", "imk_attributes")])
+                    return rect
+                }
             }
         }
         if let textClient = client as? NSTextInputClient {
             let selected = textClient.selectedRange()
-            let index = selected.location == NSNotFound ? 0 : selected.location
-            var candidates: [NSRect] = []
-            candidates.append(textClient.firstRect(forCharacterRange: NSRange(location: index, length: 0), actualRange: nil))
-            if index != 0 {
-                candidates.append(textClient.firstRect(forCharacterRange: NSRange(location: 0, length: 0), actualRange: nil))
-            }
-            for candidate in candidates {
-                if let rect = CaretGeometry.normalized(candidate, screenFrames: screens) { return rect }
+            for index in Self.candidateIndices(selected: selected) {
+                let range = NSRange(location: index, length: 0)
+                let rect = textClient.firstRect(forCharacterRange: range, actualRange: nil)
+                if let valid = CaretGeometry.normalized(rect, screenFrames: screens) {
+                    Log.shared.event(.debug, .ime, "caret_source", fields: [("source", "textclient")])
+                    return valid
+                }
             }
         }
+        if let rect = AccessibilityCaret.caretRect(screenFrames: screens) {
+            Log.shared.event(.debug, .ime, "caret_source", fields: [("source", "accessibility")])
+            return rect
+        }
+        Log.shared.event(.debug, .ime, "caret_source", fields: [("source", "mouse_fallback")])
         return CaretGeometry.mouseFallback()
     }
 

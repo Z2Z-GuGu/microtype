@@ -1,17 +1,16 @@
 import Foundation
 
-@MainActor
 final class ManualScheduler: DuckerScheduler {
     struct Item {
         let due: Double
-        let block: @MainActor () -> Void
+        let block: @Sendable () -> Void
     }
 
     var now: Double = 0
     var items: [Item] = []
     var scheduledTimes: [Double] = []
 
-    func schedule(after seconds: TimeInterval, _ block: @escaping @MainActor () -> Void) {
+    func schedule(after seconds: TimeInterval, _ block: @escaping @Sendable () -> Void) {
         scheduledTimes.append(seconds)
         items.append(Item(due: now + seconds, block: block))
     }

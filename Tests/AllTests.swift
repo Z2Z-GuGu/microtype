@@ -29,6 +29,7 @@ func allTests() -> [TestCase] {
     tests += InfoPlistTests.all
     tests += InputDeviceMenuTests.all
     tests += StreamingPolishTests.all
+    tests += RetainAndCaretTests.all
     tests += PanelRenderTests.all
     tests += SilenceGuardTests.all
     tests += AppPlumbingTests.all

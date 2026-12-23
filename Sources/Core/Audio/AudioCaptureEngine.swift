@@ -32,7 +32,8 @@ protocol AudioCapturing: AnyObject {
     func start(
         config: GeneralConfig,
         onLevel: @escaping @MainActor @Sendable (Float) -> Void,
-        onLimitReached: @escaping @MainActor @Sendable () -> Void
+        onLimitReached: @escaping @MainActor @Sendable () -> Void,
+        onStartFailed: @escaping @MainActor @Sendable (AudioCaptureError) -> Void
     ) throws
     func stop() -> AudioRecordingResult
     func cancel()
@@ -88,50 +89,179 @@ final class AudioTapState: @unchecked Sendable {
     }
 }
 
+/// One running capture: the AVAudioEngine and its tap state. Torn down on the audio queue.
+private final class AudioSession: @unchecked Sendable {
+    let engine: AVAudioEngine
+    let state: AudioTapState
+    let tapInstalled: Bool
+
+    init(engine: AVAudioEngine, state: AudioTapState, tapInstalled: Bool) {
+        self.engine = engine
+        self.state = state
+        self.tapInstalled = tapInstalled
+    }
+
+    func teardown() {
+        if tapInstalled {
+            engine.inputNode.removeTap(onBus: 0)
+        }
+        // Checking isRunning avoids exceptions when the engine failed before starting.
+        if engine.isRunning {
+            engine.stop()
+        }
+    }
+}
+
+/// Thread-safe registry of the single active capture. Only ever touched briefly; the heavy
+/// CoreAudio work happens on the capture queue so it can never block the main thread.
+private final class AudioCaptureRegistry: @unchecked Sendable {
+    private let lock = NSLock()
+    private var generation: UInt64 = 0
+    private var session: AudioSession?
+
+    /// Invalidates any in-flight setup and detaches the previous session for teardown.
+    func begin() -> (generation: UInt64, previous: AudioSession?) {
+        lock.lock()
+        defer { lock.unlock() }
+        generation &+= 1
+        let previous = session
+        session = nil
+        return (generation, previous)
+    }
+
+    func isCurrent(_ gen: UInt64) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return generation == gen
+    }
+
+    /// Registers the session only if this setup was not cancelled/replaced meanwhile.
+    func install(_ newSession: AudioSession, ifGeneration gen: UInt64) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard generation == gen else { return false }
+        session = newSession
+        return true
+    }
+
+    /// Invalidates pending setup and returns the live session (if any).
+    func takeAndInvalidate() -> AudioSession? {
+        lock.lock()
+        defer { lock.unlock() }
+        generation &+= 1
+        let current = session
+        session = nil
+        return current
+    }
+
+    func snapshot() -> AudioTapState? {
+        lock.lock()
+        defer { lock.unlock() }
+        return session?.state
+    }
+}
+
 /// AVAudioEngine capture: hardware input → mono → 16 kHz → PCM16 in memory (never written to disk).
+///
+/// Every CoreAudio call (permission check, device lookup/override, engine creation, tap install,
+/// engine start/stop/removeTap) runs on a dedicated serial queue. The input method's main thread
+/// only flips a generation counter and takes a PCM snapshot, so a wedged HAL/Bluetooth device can
+/// never freeze the IME event stream or block input-source switching.
 @MainActor
 final class AudioCaptureEngine: AudioCapturing {
-    private var engine: AVAudioEngine?
-    private var tapState: AudioTapState?
-    private var installedTap = false
-    private var activeConfig: GeneralConfig?
+    private let registry: AudioCaptureRegistry
+    private let queue: DispatchQueue
+
+    init() {
+        self.registry = AudioCaptureRegistry()
+        self.queue = DispatchQueue(label: "com.microtype.audio.capture", qos: .userInitiated)
+    }
 
     func start(
         config: GeneralConfig,
         onLevel: @escaping @MainActor @Sendable (Float) -> Void,
-        onLimitReached: @escaping @MainActor @Sendable () -> Void
+        onLimitReached: @escaping @MainActor @Sendable () -> Void,
+        onStartFailed: @escaping @MainActor @Sendable (AudioCaptureError) -> Void
     ) throws {
-        let status = AVCaptureDevice.authorizationStatus(for: .audio)
-        guard status == .authorized else {
-            throw status == .denied || status == .restricted ? AudioCaptureError.permissionDenied : .permissionDenied
+        let registry = self.registry
+        let queue = self.queue
+        let (generation, previous) = registry.begin()
+        if let previous {
+            queue.async { previous.teardown() }
+        }
+        queue.async {
+            Self.setupOnQueue(
+                registry: registry,
+                generation: generation,
+                config: config,
+                onLevel: onLevel,
+                onLimitReached: onLimitReached,
+                onStartFailed: onStartFailed
+            )
+        }
+    }
+
+    private nonisolated static func setupOnQueue(
+        registry: AudioCaptureRegistry,
+        generation: UInt64,
+        config: GeneralConfig,
+        onLevel: @escaping @MainActor @Sendable (Float) -> Void,
+        onLimitReached: @escaping @MainActor @Sendable () -> Void,
+        onStartFailed: @escaping @MainActor @Sendable (AudioCaptureError) -> Void
+    ) {
+        func fail(_ error: AudioCaptureError) {
+            guard registry.isCurrent(generation) else { return }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { onStartFailed(error) }
+            }
+        }
+        func current() -> Bool {
+            registry.isCurrent(generation)
         }
 
+        guard current() else { return }
+        let status = AVCaptureDevice.authorizationStatus(for: .audio)
+        guard status == .authorized else {
+            fail(.permissionDenied)
+            return
+        }
+        guard current() else { return }
+
+        var overrideID: AudioDeviceID?
         if !config.inputDevice.isEmpty {
             guard let deviceID = AudioDevices.inputDeviceID(uid: config.inputDevice) else {
-                throw AudioCaptureError.deviceUnavailable
+                fail(.deviceUnavailable)
+                return
             }
-            defaultInputDeviceIDOverride = deviceID
-        } else {
-            defaultInputDeviceIDOverride = nil
+            overrideID = deviceID
         }
+        guard current() else { return }
 
         let engine = AVAudioEngine()
         let inputNode = engine.inputNode
-        if let override = defaultInputDeviceIDOverride {
-            var deviceID = override
+        if let overrideID {
+            guard let audioUnit = inputNode.audioUnit else {
+                fail(.deviceUnavailable)
+                return
+            }
+            var deviceID = overrideID
             let status = AudioUnitSetProperty(
-                inputNode.audioUnit!,
+                audioUnit,
                 kAudioOutputUnitProperty_CurrentDevice,
                 kAudioUnitScope_Global,
                 0,
                 &deviceID,
                 UInt32(MemoryLayout<AudioDeviceID>.size)
             )
-            guard status == noErr else { throw AudioCaptureError.deviceUnavailable }
+            guard status == noErr else {
+                fail(.deviceUnavailable)
+                return
+            }
         }
         let format = inputNode.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else {
-            throw AudioCaptureError.noInputDevice
+            fail(.noInputDevice)
+            return
         }
 
         // 60 s * 16 kHz * 2 bytes = 1.92 MB; hard cap is 24 MB (about 12.5 minutes of audio).
@@ -149,7 +279,6 @@ final class AudioCaptureEngine: AudioCapturing {
                 ("bytes", String(bytes)),
             ])
         }
-        self.tapState = state
 
         let channelCount = max(1, Int(format.channelCount))
         inputNode.installTap(
@@ -158,18 +287,23 @@ final class AudioCaptureEngine: AudioCapturing {
             format: format,
             block: Self.makeTapBlock(state: state, channelCount: channelCount)
         )
-        installedTap = true
+        let session = AudioSession(engine: engine, state: state, tapInstalled: true)
+        guard current() else {
+            session.teardown()
+            return
+        }
         engine.prepare()
         do {
             try engine.start()
         } catch {
-            inputNode.removeTap(onBus: 0)
-            installedTap = false
-            self.tapState = nil
-            throw AudioCaptureError.engineStartFailed(error.localizedDescription)
+            session.teardown()
+            fail(.engineStartFailed(error.localizedDescription))
+            return
         }
-        self.engine = engine
-        self.activeConfig = config
+        if !registry.install(session, ifGeneration: generation) {
+            // Cancelled or replaced while the engine was starting.
+            session.teardown()
+        }
     }
 
     /// Builds the AVAudioEngine tap block in a nonisolated context. A closure written directly
@@ -202,38 +336,25 @@ final class AudioCaptureEngine: AudioCapturing {
         }
     }
 
-    private var defaultInputDeviceIDOverride: AudioDeviceID?
-
     func stop() -> AudioRecordingResult {
-        teardownEngine()
-        guard let state = tapState else {
+        guard let session = registry.takeAndInvalidate() else {
             return AudioRecordingResult(pcm: [], sampleRate: RecordingBuffer.targetSampleRate, durationMs: 0, bytes: 0)
         }
-        let pcm = state.buffer.snapshot()
-        tapState = nil
+        let pcm = session.state.buffer.snapshot()
+        let queue = self.queue
+        queue.async { session.teardown() }
         let durationMs = Double(pcm.count) / RecordingBuffer.targetSampleRate * 1000.0
         return AudioRecordingResult(pcm: pcm, sampleRate: RecordingBuffer.targetSampleRate, durationMs: durationMs, bytes: pcm.count * 2)
     }
 
     func cancel() {
-        teardownEngine()
-        tapState?.buffer.reset()
-        tapState = nil
-        defaultInputDeviceIDOverride = nil
+        guard let session = registry.takeAndInvalidate() else { return }
+        session.state.buffer.reset()
+        let queue = self.queue
+        queue.async { session.teardown() }
     }
 
     func snapshotPCM() -> [Int16] {
-        tapState?.buffer.snapshot() ?? []
-    }
-
-    private func teardownEngine() {
-        if let engine {
-            if installedTap {
-                engine.inputNode.removeTap(onBus: 0)
-                installedTap = false
-            }
-            engine.stop()
-            self.engine = nil
-        }
+        registry.snapshot()?.buffer.snapshot() ?? []
     }
 }

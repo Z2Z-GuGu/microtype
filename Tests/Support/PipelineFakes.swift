@@ -17,7 +17,7 @@ final class ConfigBox {
 final class FakePanel: PanelPresenting {
     enum Event: Equatable {
         case recording
-        case updateRecording(level: Float, duration: Double, optimized: String, pending: String)
+        case updateRecording(level: Float, duration: Double, prefix: String, optimized: String, pending: String)
         case transcribing(asr: String)
         case ready(asr: String, polished: String?, polishFailed: Bool)
         case error(message: String, canRetry: Bool)
@@ -27,6 +27,7 @@ final class FakePanel: PanelPresenting {
     private(set) var events: [Event] = []
     private(set) var visible = false
     private(set) var lastPartial: String = ""
+    private(set) var lastPrefix: String = ""
     private(set) var lastOptimized: String = ""
     private(set) var lastPending: String = ""
 
@@ -56,19 +57,21 @@ final class FakePanel: PanelPresenting {
         }
     }
 
-    func showRecording(level: Float, duration: Double, at cursorRect: NSRect?) {
+    func showRecording(level: Float, duration: Double, prefix: String, at cursorRect: NSRect?) {
         visible = true
-        lastPartial = ""
+        lastPrefix = prefix
+        lastPartial = prefix
         lastOptimized = ""
         lastPending = ""
         events.append(.recording)
     }
 
-    func updateRecording(level: Float, duration: Double, optimized: String, pending: String) {
+    func updateRecording(level: Float, duration: Double, prefix: String, optimized: String, pending: String) {
+        lastPrefix = prefix
         lastOptimized = optimized
         lastPending = pending
-        lastPartial = TextJoiner.joinPair(optimized, pending)
-        events.append(.updateRecording(level: level, duration: duration, optimized: optimized, pending: pending))
+        lastPartial = TextJoiner.join([prefix, optimized, pending])
+        events.append(.updateRecording(level: level, duration: duration, prefix: prefix, optimized: optimized, pending: pending))
     }
 
     func showTranscribing(asr: String, timings: PanelTimings) {
@@ -105,11 +108,13 @@ final class FakeAudio: AudioCapturing {
 
     private var levelHandler: (@MainActor @Sendable (Float) -> Void)?
     private var limitHandler: (@MainActor @Sendable () -> Void)?
+    private var startFailedHandler: (@MainActor @Sendable (AudioCaptureError) -> Void)?
 
     func start(
         config: GeneralConfig,
         onLevel: @escaping @MainActor @Sendable (Float) -> Void,
-        onLimitReached: @escaping @MainActor @Sendable () -> Void
+        onLimitReached: @escaping @MainActor @Sendable () -> Void,
+        onStartFailed: @escaping @MainActor @Sendable (AudioCaptureError) -> Void
     ) throws {
         startCount += 1
         lastConfig = config
@@ -117,6 +122,7 @@ final class FakeAudio: AudioCapturing {
         running = true
         levelHandler = onLevel
         limitHandler = onLimitReached
+        startFailedHandler = onStartFailed
     }
 
     func stop() -> AudioRecordingResult {
@@ -131,6 +137,7 @@ final class FakeAudio: AudioCapturing {
         running = false
         levelHandler = nil
         limitHandler = nil
+        startFailedHandler = nil
     }
 
     func snapshotPCM() -> [Int16] { pcm }
@@ -138,6 +145,11 @@ final class FakeAudio: AudioCapturing {
     /// Test hooks: simulate audio-thread callbacks.
     func emitLevel(db: Float) { levelHandler?(db) }
     func emitLimit() { limitHandler?() }
+    /// Simulates an asynchronous engine-start failure reported after `start` returned.
+    func emitStartFailed(_ error: AudioCaptureError) {
+        running = false
+        startFailedHandler?(error)
+    }
 }
 
 @MainActor

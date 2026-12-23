@@ -18,7 +18,7 @@ enum TextJoiner {
         join([left, right])
     }
 
-    private static func needsSpace(between left: String, and right: String) -> Bool {
+    static func needsSpace(between left: String, and right: String) -> Bool {
         guard let last = left.last, let first = right.first else { return false }
         let leftIsWord: Bool = {
             guard last.isASCII else { return false }

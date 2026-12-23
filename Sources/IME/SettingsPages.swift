@@ -265,7 +265,18 @@ final class AsrPageController: NSObject, SettingsPageController {
         let general = SettingsIO.loadSnapshot().general
         let engine = AudioCaptureEngine()
         do {
-            try engine.start(config: general, onLevel: { _ in }, onLimitReached: {})
+            try engine.start(
+                config: general,
+                onLevel: { _ in },
+                onLimitReached: {},
+                onStartFailed: { [weak self] error in
+                    guard let self else { return }
+                    let message = error.errorDescription ?? "无法开始录音"
+                    self.isTesting = false
+                    self.testStatus.stringValue = "录音失败：\(message)"
+                    self.testStatus.textColor = .systemRed
+                }
+            )
         } catch {
             let message = (error as? AudioCaptureError)?.errorDescription ?? error.localizedDescription
             testStatus.stringValue = "录音失败：\(message)"
@@ -278,19 +289,24 @@ final class AsrPageController: NSObject, SettingsPageController {
         let language = config.language.isEmpty ? general.language : config.language
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: 2_000_000_000)
-            let recording = engine.stop()
+            guard self.isTesting else { return }
             self.isTesting = false
+            let recording = engine.stop()
             guard !recording.pcm.isEmpty else {
                 self.testStatus.stringValue = "未采集到音频"
                 self.testStatus.textColor = .systemRed
                 return
             }
-            guard AudioMath.hasSpeech(pcm: recording.pcm, thresholdDb: Float(general.silenceDb)) else {
+            let threshold = Float(general.silenceDb)
+            let wav: Data? = await Task.detached(priority: .userInitiated) {
+                guard AudioMath.hasSpeech(pcm: recording.pcm, thresholdDb: threshold) else { return nil }
+                return WavBuilder.build(pcm: recording.pcm)
+            }.value
+            guard let wav else {
                 self.testStatus.stringValue = "未检测到说话声，未发送给 ASR"
                 self.testStatus.textColor = .systemRed
                 return
             }
-            let wav = WavBuilder.build(pcm: recording.pcm)
             let started = Date()
             do {
                 let text = try await OpenAiCompatAsr().transcribe(wav: wav, config: config, language: language)

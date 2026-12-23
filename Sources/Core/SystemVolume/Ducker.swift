@@ -1,23 +1,35 @@
 import Foundation
 
-@MainActor
+/// Schedules one ramp step. The step itself is thread-agnostic: production runs it on the
+/// volume queue (never the main thread), while tests can drive it synchronously.
 protocol DuckerScheduler: AnyObject {
-    func schedule(after seconds: TimeInterval, _ block: @escaping @MainActor () -> Void)
+    func schedule(after seconds: TimeInterval, _ block: @escaping @Sendable () -> Void)
 }
 
-@MainActor
+/// Runs ramp steps on a given queue. `DispatchQueue.main` preserves the historical behavior
+/// used by the CLI self-test; the IME uses a private background queue.
 final class DispatchDuckerScheduler: DuckerScheduler {
-    func schedule(after seconds: TimeInterval, _ block: @escaping @MainActor () -> Void) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
-            MainActor.assumeIsolated { block() }
+    private let queue: DispatchQueue
+
+    init(queue: DispatchQueue = .main) {
+        self.queue = queue
+    }
+
+    func schedule(after seconds: TimeInterval, _ block: @escaping @Sendable () -> Void) {
+        if queue === DispatchQueue.main {
+            DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { block() }
+        } else {
+            queue.asyncAfter(deadline: .now() + seconds) { block() }
         }
     }
 }
 
 /// Smoothly ducks the default output volume to `v0 * ratio` over `rampMs` (25 steps) while
 /// recording, and restores it on every exit path. Never overwrites a manual user volume change.
-@MainActor
-final class DuckerSession {
+/// Volume ducking state machine. Not actor-isolated so production can drive every CoreAudio
+/// read/write on a private serial queue; all methods must be invoked on that one queue (or on
+/// the main thread in deterministic tests/CLI self-test).
+final class DuckerSession: @unchecked Sendable {
     enum Phase: String {
         case idle
         case ducking

@@ -26,7 +26,7 @@ enum PanelRenderTests {
                 expectEqual(greenPixelCount(failed), 0)
                 let transcribing = PreviewMode.transcribing(asr: "我们明天上午十点开会吧。", timings: timings)
                 expectEqual(greenPixelCount(transcribing), 0)
-                let recording = PreviewMode.recording(level: 0, duration: 1.0, optimized: "", pending: "我们明天上午十点开会吧。")
+                let recording = PreviewMode.recording(level: 0, duration: 1.0, prefix: "", optimized: "", pending: "我们明天上午十点开会吧。")
                 expectEqual(greenPixelCount(recording), 0)
                 expectEqual(bluePixelCount(recording), 0, "partial text no longer uses the old blue background")
             },
@@ -42,6 +42,7 @@ enum PanelRenderTests {
                 let mode = PreviewMode.recording(
                     level: 0,
                     duration: 1.0,
+                    prefix: "",
                     optimized: "语音正在输入的文本",
                     pending: "，呃，在 APP 聊天窗口"
                 )
@@ -56,6 +57,7 @@ enum PanelRenderTests {
                 let pendingOnly = PreviewMode.recording(
                     level: 0,
                     duration: 1.0,
+                    prefix: "",
                     optimized: "",
                     pending: "语音正在输入的文本，呃，在 APP 聊天窗口"
                 )
@@ -68,8 +70,30 @@ enum PanelRenderTests {
                 expectEqual(round(color.redComponent * 255), 123)
                 expectEqual(round(color.greenComponent * 255), 241)
                 expectEqual(round(color.blueComponent * 255), 168)
-                let meter = PreviewMode.recording(level: 1, duration: 1, optimized: "", pending: "")
+                let meter = PreviewMode.recording(level: 1, duration: 1, prefix: "", optimized: "", pending: "")
                 expect(greenPixelCount(meter) > 300, "lit meter segments use the same #7BF1A8 green")
+            },
+
+            TestCase("PanelRender.carriedPrefixStaysPlainAndOnlyNewOptimizedGetsBand") {
+                let prefixOnly = PreviewMode.recording(level: 0, duration: 1, prefix: "之前内容", optimized: "", pending: "")
+                expectEqual(greenPixelCount(prefixOnly), 0, "carried-over text stays plain")
+                let mixed = PreviewMode.recording(
+                    level: 0,
+                    duration: 1,
+                    prefix: "之前内容",
+                    optimized: "新的优化",
+                    pending: ""
+                )
+                expect(greenPixelCount(mixed) > 300, "only the new optimized part is highlighted")
+                expect(
+                    greenPixelCount(mixed) < greenPixelCount(PreviewMode.ready(
+                        asr: "之前内容新的优化",
+                        polished: "之前内容新的优化。",
+                        polishFailed: false,
+                        timings: PanelTimings()
+                    )),
+                    "highlight coverage excludes the carried prefix"
+                )
             },
 
             TestCase("PanelRender.headerStaysVisibleWhenNotRecording") {

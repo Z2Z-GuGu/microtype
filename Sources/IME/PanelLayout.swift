@@ -9,9 +9,11 @@ struct PanelTimings: Equatable, Sendable {
 
 enum PreviewMode: Equatable, Sendable {
     case hidden
-    /// Live recording: `optimized` is the LLM-polished prefix (green band), `pending` is the
-    /// raw unoptimized in-progress text (plain, followed by a "_" cursor).
-    case recording(level: Float, duration: Double, optimized: String, pending: String)
+    /// Live recording: `prefix` is text carried over from a previous uncommitted panel
+    /// (kept in place while the user dictates more, plain), `optimized` is the LLM-polished
+    /// prefix of the new dictation (green band), `pending` is the raw unoptimized in-progress
+    /// text (plain, followed by a "_" cursor).
+    case recording(level: Float, duration: Double, prefix: String, optimized: String, pending: String)
     case transcribing(asr: String, timings: PanelTimings)
     case ready(asr: String, polished: String?, polishFailed: Bool, timings: PanelTimings)
     case error(message: String, canRetry: Bool, timings: PanelTimings)
@@ -22,8 +24,8 @@ enum PreviewMode: Equatable, Sendable {
         switch self {
         case .hidden:
             return ""
-        case .recording(_, _, let optimized, let pending):
-            return TextJoiner.joinPair(optimized, pending)
+        case .recording(_, _, let prefix, let optimized, let pending):
+            return TextJoiner.join([prefix, optimized, pending])
         case .transcribing(let asr, _):
             return asr
         case .ready(let asr, let polished, _, _):
@@ -42,8 +44,8 @@ enum PreviewMode: Equatable, Sendable {
         switch self {
         case .hidden:
             return 0
-        case .recording(_, _, let optimized, let pending):
-            let text = TextJoiner.joinPair(optimized, pending)
+        case .recording(_, _, let prefix, let optimized, let pending):
+            let text = TextJoiner.join([prefix, optimized, pending])
             guard !text.isEmpty else { return PanelLayout.recordingHeaderHeight }
             let lines = Self.estimatedLineCount(text + "_")
             return PanelLayout.recordingHeaderHeight + CGFloat(lines) * PanelLayout.textLineHeight

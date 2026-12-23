@@ -65,8 +65,8 @@ enum PanelLayoutTests {
                 expect(panel.collectionBehavior.contains(.canJoinAllSpaces))
                 expect(panel.collectionBehavior.contains(.fullScreenAuxiliary))
                 expectEqual(panel.ignoresMouseEvents, true, "initial hidden panel is click-through")
-                panel.show(mode: .recording(level: 0.4, duration: 1.2, optimized: "", pending: "你好"), at: cursor(700, 500))
-                expectEqual(panel.mode, .recording(level: 0.4, duration: 1.2, optimized: "", pending: "你好"))
+                panel.show(mode: .recording(level: 0.4, duration: 1.2, prefix: "", optimized: "", pending: "你好"), at: cursor(700, 500))
+                expectEqual(panel.mode, .recording(level: 0.4, duration: 1.2, prefix: "", optimized: "", pending: "你好"))
                 expectEqual(panel.ignoresMouseEvents, false, "recording panel accepts mic/gear clicks")
                 panel.show(mode: .ready(asr: "你好", polished: nil, polishFailed: false, timings: PanelTimings()), at: cursor(700, 500))
                 expectEqual(panel.ignoresMouseEvents, false, "ready panel keeps the header controls clickable")
@@ -95,8 +95,8 @@ enum PanelLayoutTests {
                 expect(p.y >= screen1.minY + 8 && p.y + size.height <= screen1.maxY - 8, "must clamp on primary screen: \(p)")
             },
             TestCase("PanelMode.heightsAndEquality") {
-                expectEqual(PreviewMode.recording(level: 0.1, duration: 2, optimized: "", pending: "").panelHeight, 48)
-                expectEqual(PreviewMode.recording(level: 0.1, duration: 1, optimized: "", pending: "你好").panelHeight, 70)
+                expectEqual(PreviewMode.recording(level: 0.1, duration: 2, prefix: "", optimized: "", pending: "").panelHeight, 48)
+                expectEqual(PreviewMode.recording(level: 0.1, duration: 1, prefix: "", optimized: "", pending: "你好").panelHeight, 70)
                 expectEqual(PreviewMode.error(message: "x", canRetry: true, timings: PanelTimings()).panelHeight, 84)
                 expectEqual(PreviewMode.transcribing(asr: "", timings: PanelTimings()).panelHeight, 48)
                 expectEqual(PreviewMode.transcribing(asr: "你好", timings: PanelTimings()).panelHeight, 70)
@@ -106,7 +106,7 @@ enum PanelLayoutTests {
                 let veryLong = String(repeating: "好", count: 80)
                 expect(PreviewMode.ready(asr: veryLong, polished: nil, polishFailed: false, timings: PanelTimings()).panelHeight > 92, "long text grows beyond two lines")
                 expectEqual(PreviewMode.ready(asr: "你好", polished: "你好", polishFailed: false, timings: PanelTimings()).panelHeight, 70)
-                expectEqual(PreviewMode.recording(level: 0.5, duration: 1, optimized: "你好", pending: "世界").panelHeight, 70)
+                expectEqual(PreviewMode.recording(level: 0.5, duration: 1, prefix: "", optimized: "你好", pending: "世界").panelHeight, 70)
             },
             TestCase("PanelMode.displayTextPrefersPolished") {
                 let timings = PanelTimings()
