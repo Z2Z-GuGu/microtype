@@ -29,62 +29,6 @@ enum TextJoiner {
     }
 }
 
-/// Splits a live transcript into speakable chunks that are stable enough to send to the LLM:
-/// strong sentence punctuation always ends a chunk; comma-like punctuation ends a chunk only
-/// after enough text has accumulated. The remaining unfinished suffix stays as `tail`.
-enum SegmentSplitter {
-    static let strongBoundaries: Set<Character> = ["。", "！", "？", "!", "?", "；", ";", "\n"]
-    static let weakBoundaries: Set<Character> = ["，", ",", "、", "：", ":"]
-    static let minWeakUnits: CGFloat = 4
-
-    static func split(_ text: String) -> (segments: [String], tail: String) {
-        var segments: [String] = []
-        var current = ""
-        var units: CGFloat = 0
-        for character in text {
-            current.append(character)
-            if character == "\n" {
-                if !current.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    segments.append(current)
-                }
-                current = ""
-                units = 0
-                continue
-            }
-            if strongBoundaries.contains(character) {
-                if !current.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    segments.append(current)
-                }
-                current = ""
-                units = 0
-                continue
-            }
-            if weakBoundaries.contains(character) {
-                if units >= minWeakUnits {
-                    if !current.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        segments.append(current)
-                    }
-                    current = ""
-                    units = 0
-                }
-                continue
-            }
-            units += unitWidth(character)
-        }
-        return (segments, current)
-    }
-
-    static func unitWidth(_ character: Character) -> CGFloat {
-        if character.isWhitespace { return 0 }
-        let scalar = character.unicodeScalars.first?.value ?? 0
-        let ignored = CharacterSet.punctuationCharacters.union(.symbols)
-        if let first = character.unicodeScalars.first, ignored.contains(first) {
-            return 0
-        }
-        return scalar > 0x2E80 ? 1.0 : 0.56
-    }
-}
-
 /// Removes the raw text that was already committed by streaming partial commits from a fresh
 /// (possibly revised) ASR transcript. Comparison ignores punctuation/whitespace and ASCII case
 /// so final ASR punctuation changes do not duplicate the committed prefix.
@@ -95,33 +39,8 @@ enum CommittedPrefix {
         guard !committed.isEmpty else { return transcript }
         let prefix = committed.joined()
         guard !prefix.isEmpty else { return transcript }
-        if transcript.hasPrefix(prefix) {
-            return trimLeadingPunctuation(String(transcript.dropFirst(prefix.count)))
-        }
-
-        var index = transcript.startIndex
-        var matched = true
-        for character in prefix {
-            guard let target = normalized(character) else { continue }
-            var found = false
-            while index < transcript.endIndex {
-                let candidate = transcript[index]
-                index = transcript.index(after: index)
-                guard let value = normalized(candidate) else { continue }
-                if value == target {
-                    found = true
-                    break
-                }
-                matched = false
-                break
-            }
-            if !matched || !found {
-                matched = false
-                break
-            }
-        }
-        if matched {
-            return trimLeadingPunctuation(String(transcript[index...]))
+        if let remainder = remainderAfterMatching(prefix: prefix, in: transcript) {
+            return trimLeadingPunctuation(remainder)
         }
 
         // Fallback: drop roughly as many meaningful characters as were committed, but never
@@ -136,6 +55,36 @@ enum CommittedPrefix {
             fallbackIndex = transcript.index(after: fallbackIndex)
         }
         return trimLeadingPunctuation(String(transcript[fallbackIndex...]))
+    }
+
+    /// Returns the text after `prefix` when `transcript` starts with it, comparing meaningful
+    /// characters only (punctuation/whitespace/ASCII case insensitive). Returns nil when the
+    /// transcript no longer begins with the prefix (e.g. ASR revised earlier words).
+    static func remainderAfterMatching(prefix: String, in transcript: String) -> String? {
+        if prefix.isEmpty { return transcript }
+        if transcript.hasPrefix(prefix) {
+            return String(transcript.dropFirst(prefix.count))
+        }
+        var transcriptIndex = transcript.startIndex
+        var lastMatchedEnd: String.Index?
+        for character in prefix {
+            guard let target = normalized(character) else { continue }
+            var matched = false
+            while transcriptIndex < transcript.endIndex {
+                let candidate = transcript[transcriptIndex]
+                transcriptIndex = transcript.index(after: transcriptIndex)
+                guard let value = normalized(candidate) else { continue }
+                if value == target {
+                    matched = true
+                    lastMatchedEnd = transcriptIndex
+                    break
+                }
+                return nil
+            }
+            if !matched { return nil }
+        }
+        guard let end = lastMatchedEnd else { return transcript }
+        return String(transcript[end...])
     }
 
     static func trimLeadingPunctuation(_ text: String) -> String {
@@ -170,151 +119,161 @@ enum CommittedPrefix {
     }
 }
 
-struct PolishSegment: Equatable, Sendable {
-    enum Status: Equatable, Sendable {
-        case pending
-        case polishing
-        case polished
-    }
+/// Coalescing policy for live LLM polishing during recording: at most one request per
+/// `minIntervalMs` (continuous speech is merged into a single request carrying the whole raw
+/// transcript), and only once at least `minInitialUnits` of transcript exist (first request) or
+/// `minNewUnits` of new meaningful characters accumulated since the previous request.
+struct LivePolishPolicy: Equatable, Sendable {
+    var minIntervalMs: Double = 2_000
+    var minInitialUnits: CGFloat = 3
+    var minNewUnits: CGFloat = 3
 
-    let id: Int
-    var raw: String
-    var polished: String?
-    var status: Status
+    static let `default` = LivePolishPolicy()
 }
 
-/// Live recording state for incremental LLM polishing:
-/// - `committed` holds raw segments already inserted into the target app via Space.
-/// - `segments` are complete chunks aligned to the latest partial transcript.
-/// - `tail` is the still-growing unfinished suffix (displayed plain, with the "_" cursor).
+/// Live LLM polish state for one recording session.
+///
+/// Instead of polishing tiny punctuation-delimited segments, every request sends the **entire**
+/// uncommitted raw transcript (all pre-optimization original text) to the LLM. The returned
+/// polished text replaces the previously highlighted prefix, so revisions to earlier words are
+/// reflected as soon as the next request completes.
+/// - `raw`: uncommitted raw transcript (committed raw prefixes stripped).
+/// - `polishedRaw` / `polishedText`: last applied LLM result and the raw snapshot it belongs to.
+///   The highlighted part is shown only while `raw` still starts with `polishedRaw`.
+/// - `committed`: raw segments already inserted into the target app via Space.
 struct StreamingPolishState: Equatable, Sendable {
     private(set) var committed: [String] = []
-    private(set) var segments: [PolishSegment] = []
-    private(set) var tail: String = ""
+    private(set) var raw: String = ""
+    private(set) var polishedRaw: String = ""
+    private(set) var polishedText: String = ""
     private(set) var failed = false
-    private var nextID = 1
+    private var lastRequestedRaw: String = ""
+    private var lastRequestAtMs: Double = -.infinity
 
     var committedSegments: [String] { committed }
+    var remainingRaw: String { raw }
 
     /// Uncommitted raw transcript (segments + tail) as currently known.
-    var remainingRaw: String {
-        segments.map(\.raw).joined() + tail
-    }
-
-    /// Number of leading segments whose LLM result is complete (contiguous prefix only).
-    var polishedPrefixCount: Int {
-        guard !failed else { return 0 }
-        var count = 0
-        for segment in segments {
-            if segment.status == .polished, let polished = segment.polished, !polished.isEmpty {
-                count += 1
-            } else {
-                break
-            }
-        }
-        return count
-    }
-
-    var optimizedText: String {
-        let count = polishedPrefixCount
-        guard count > 0 else { return "" }
-        return TextJoiner.join(segments.prefix(count).map { $0.polished ?? $0.raw })
-    }
-
-    var pendingText: String {
-        if failed { return remainingRaw }
-        let count = polishedPrefixCount
-        guard count < segments.count || !tail.isEmpty else { return "" }
-        return segments.dropFirst(count).map(\.raw).joined() + tail
-    }
+    var hasOptimizedPrefix: Bool { !display.optimized.isEmpty }
 
     var display: (optimized: String, pending: String) {
-        (optimizedText, pendingText)
+        guard !failed, !polishedRaw.isEmpty, !polishedText.isEmpty,
+              let remainder = CommittedPrefix.remainderAfterMatching(prefix: polishedRaw, in: raw)
+        else {
+            return ("", raw)
+        }
+        return (polishedText, CommittedPrefix.trimLeadingPunctuation(remainder))
     }
 
-    /// Aligns existing polished segments with a fresh partial transcript and extracts new
-    /// complete segments for the LLM queue.
-    mutating func ingest(transcript: String, allowSegmentation: Bool) {
-        if failed || !allowSegmentation {
-            let remaining = CommittedPrefix.strip(transcript, committed: committed)
-            segments = []
-            tail = remaining
-            return
-        }
+    var optimizedText: String { display.optimized }
+    var pendingText: String { display.pending }
+
+    /// Aligns the live state with a fresh partial transcript.
+    mutating func ingest(transcript: String, atMs: Double) {
         let remaining = CommittedPrefix.strip(transcript, committed: committed)
-        var matched: [PolishSegment] = []
-        var cursor = remaining.startIndex
-        for segment in segments {
-            if remaining[cursor...].hasPrefix(segment.raw) {
-                matched.append(segment)
-                cursor = remaining.index(cursor, offsetBy: segment.raw.count)
-            } else {
-                break
-            }
-        }
-        if matched.count != segments.count {
-            segments = matched
-        }
-        let rest = String(remaining[cursor...])
-        let split = SegmentSplitter.split(rest)
-        for raw in split.segments {
-            segments.append(PolishSegment(id: nextID, raw: raw, polished: nil, status: .pending))
-            nextID += 1
-        }
-        tail = split.tail
+        guard remaining != raw else { return }
+        raw = remaining
+        _ = atMs
     }
 
-    /// Marks the next unpolished segment as in flight and returns it (at most one at a time).
-    mutating func nextPendingToPolish() -> PolishSegment? {
-        guard !failed, !segments.contains(where: { $0.status == .polishing }) else { return nil }
-        guard let index = segments.firstIndex(where: { $0.status == .pending }) else { return nil }
-        segments[index].status = .polishing
-        return segments[index]
+    /// Returns the full raw transcript when the coalescing policy allows a new request.
+    /// At most one request may be in flight (the caller enforces that by not calling while a
+    /// request task is active).
+    mutating func nextRequest(nowMs: Double, policy: LivePolishPolicy = .default) -> String? {
+        guard !failed, !raw.isEmpty, raw != lastRequestedRaw else { return nil }
+        guard nowMs - lastRequestAtMs >= policy.minIntervalMs else { return nil }
+        let total = Self.units(raw)
+        guard total >= policy.minInitialUnits else { return nil }
+        if !lastRequestedRaw.isEmpty,
+           let remainder = CommittedPrefix.remainderAfterMatching(prefix: lastRequestedRaw, in: raw) {
+            let added = Self.units(remainder)
+            guard added >= policy.minNewUnits else { return nil }
+        }
+        return raw
     }
 
-    /// Applies a completed LLM result. Returns false when the segment was revised away.
+    mutating func markRequestStarted(raw: String, atMs: Double) {
+        lastRequestedRaw = raw
+        lastRequestAtMs = atMs
+    }
+
+    /// Applies a completed LLM result. Returns false when the transcript was revised so the
+    /// result no longer matches the beginning of the current raw text (stale result is dropped,
+    /// keeping any older still-matching highlight until the next request refreshes it).
     @discardableResult
-    mutating func markPolished(id: Int, text: String) -> Bool {
-        guard !failed, let index = segments.firstIndex(where: { $0.id == id }) else { return false }
-        segments[index].polished = text
-        segments[index].status = .polished
+    mutating func applyResult(requestRaw: String, text: String) -> Bool {
+        guard !failed, !requestRaw.isEmpty else { return false }
+        guard CommittedPrefix.remainderAfterMatching(prefix: requestRaw, in: raw) != nil else {
+            return false
+        }
+        polishedRaw = requestRaw
+        polishedText = text
         return true
     }
 
     mutating func markFailed() {
         guard !failed else { return }
-        let remaining = remainingRaw
         failed = true
-        segments = []
-        tail = remaining
+        polishedRaw = ""
+        polishedText = ""
+        lastRequestedRaw = raw
     }
 
-    /// Removes and returns the contiguous polished prefix for a Space partial commit.
+    /// Removes and returns the highlighted prefix for a Space partial commit together with the
+    /// raw text it covers; the remaining raw text stays live.
     mutating func takePolishedPrefix() -> (text: String, raws: [String])? {
-        let count = polishedPrefixCount
-        guard count > 0 else { return nil }
-        let taken = Array(segments.prefix(count))
-        segments.removeFirst(count)
-        committed.append(contentsOf: taken.map(\.raw))
-        return (TextJoiner.join(taken.map { $0.polished ?? $0.raw }), taken.map(\.raw))
+        let shown = display
+        guard !shown.optimized.isEmpty else { return nil }
+        let optimized = shown.optimized
+        let remainder = shown.pending
+        let rawPrefixLength = raw.count - remainder.count
+        let rawPrefix = String(raw.prefix(rawPrefixLength))
+        committed.append(rawPrefix)
+        raw = remainder
+        polishedRaw = ""
+        polishedText = ""
+        lastRequestedRaw = ""
+        return (optimized, [rawPrefix])
     }
 
     /// Release/cancel: stop live streaming but keep the committed raw prefix for final ASR.
     mutating func endLive() {
-        segments = []
-        tail = ""
+        raw = ""
+        polishedRaw = ""
+        polishedText = ""
         failed = false
+        lastRequestedRaw = ""
     }
 
     mutating func reset() {
         committed = []
-        segments = []
-        tail = ""
+        raw = ""
+        polishedRaw = ""
+        polishedText = ""
         failed = false
-        nextID = 1
+        lastRequestedRaw = ""
+        lastRequestAtMs = -.infinity
     }
 
     static func remainder(of transcript: String, committed: [String]) -> String {
         CommittedPrefix.strip(transcript, committed: committed)
+    }
+
+    static func units(_ text: String) -> CGFloat {
+        var total: CGFloat = 0
+        for character in text {
+            total += unitWidth(character)
+        }
+        return total
+    }
+
+    static func unitWidth(_ character: Character) -> CGFloat {
+        if character.isWhitespace { return 0 }
+        let scalar = character.unicodeScalars.first?.value ?? 0
+        let ignored = CharacterSet.punctuationCharacters.union(.symbols)
+        if let first = character.unicodeScalars.first, ignored.contains(first) {
+            return 0
+        }
+        return scalar > 0x2E80 ? 1.0 : 0.56
     }
 }

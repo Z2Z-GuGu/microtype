@@ -115,13 +115,14 @@ final class VoicePipeline {
     // MARK: Trigger input
 
     /// Hold-began (modifier triggers), regular trigger press, or degraded toggle press.
+    /// When the preview panel is still visible (transcribing / polishing / ready / failed),
+    /// pressing Shift again reuses that panel and starts a fresh recording; the previous
+    /// pending work is cancelled.
     func triggerPressed() {
         switch machine.state {
         case .recording:
             finishRecording(reason: "trigger")
-        case .transcribing, .polishing:
-            break
-        case .idle, .ready, .failed:
+        case .idle, .ready, .failed, .transcribing, .polishing:
             startRecording()
         }
     }
@@ -248,11 +249,10 @@ final class VoicePipeline {
                 let display = self.deps.replacer.apply(text, stage: .asr)
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !display.isEmpty else { return }
-                let canPolish = self.streamingPolishAvailable(snapshot: snapshot)
-                self.streaming.ingest(transcript: display, allowSegmentation: canPolish)
+                self.streaming.ingest(transcript: display, atMs: self.recordingElapsedMs)
                 self.partialText = self.streaming.remainingRaw
                 self.refreshRecordingPanel()
-                self.startNextStreamingPolishIfNeeded(snapshot: snapshot)
+                self.maybeStartStreamingPolish(snapshot: snapshot)
             } catch {
                 // Partial failures are silent; only the live preview is affected.
                 if !Task.isCancelled {
@@ -282,8 +282,9 @@ final class VoicePipeline {
     private func handleLevel(_ level: Float) {
         currentLevel = level
         guard machine.state == .recording else { return }
+        // The audio thread fires ~47 times per second; panel updates are coalesced in `tick()`
+        // (20 fps) so the main thread is never flooded by redraws while recording.
         let elapsed = recordingElapsedMs
-        refreshRecordingPanel()
         if silenceGate?.update(db: level, nowMs: elapsed) == true {
             finishRecording(reason: "silence")
         }
@@ -304,7 +305,7 @@ final class VoicePipeline {
         tickerTask?.cancel()
         tickerTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 100_000_000)
+                try? await Task.sleep(nanoseconds: 50_000_000)
                 guard !Task.isCancelled else { return }
                 self?.tick()
             }
@@ -315,6 +316,7 @@ final class VoicePipeline {
         guard machine.state == .recording else { return }
         let elapsed = recordingElapsedMs
         refreshRecordingPanel()
+        maybeStartStreamingPolish(snapshot: currentConfig)
         let maxMs = Double(currentConfig.general.maxDurationS) * 1000.0
         if elapsed >= maxMs {
             finishRecording(reason: "max_duration")
@@ -483,46 +485,66 @@ final class VoicePipeline {
         return snapshot.llm.enabled && snapshot.llm.isConfigured()
     }
 
-    private func startNextStreamingPolishIfNeeded(snapshot: ConfigSnapshot? = nil) {
+    /// Starts at most one in-flight LLM request for the whole uncommitted raw transcript.
+    /// Repeated partial updates coalesce into the next request (throttled by `LivePolishPolicy`),
+    /// so continuous speech never fires a storm of LLM requests.
+    private func maybeStartStreamingPolish(snapshot: ConfigSnapshot? = nil) {
         guard machine.state == .recording, streamingPolishTask == nil else { return }
         let snapshot = snapshot ?? currentConfig
         guard let llm = deps.llm, streamingPolishAvailable(snapshot: snapshot) else { return }
-        guard let segment = streaming.nextPendingToPolish() else { return }
+        let now = recordingElapsedMs
+        guard let raw = streaming.nextRequest(nowMs: now) else { return }
+        streaming.markRequestStarted(raw: raw, atMs: now)
         streamingGeneration += 1
         let generation = streamingGeneration
         streamingPolishTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            await self.performStreamingPolish(segment: segment, generation: generation, snapshot: snapshot, llm: llm)
+            await self.performStreamingPolish(
+                requestRaw: raw,
+                generation: generation,
+                snapshot: snapshot,
+                llm: llm
+            )
         }
     }
 
     private func performStreamingPolish(
-        segment: PolishSegment,
+        requestRaw: String,
         generation: Int,
         snapshot: ConfigSnapshot,
         llm: LlmPolishing
     ) async {
         Log.shared.event(.info, .llm, "streaming_llm_request", fields: [
             ("model", snapshot.llm.model),
-            ("chars", String(segment.raw.count)),
+            ("chars", String(requestRaw.count)),
         ])
         do {
+            // Every request carries the full pre-optimization raw transcript so earlier
+            // optimized text can be revised if the raw wording changed.
             let returned = try await llm.polish(
-                text: segment.raw,
+                text: requestRaw,
                 config: snapshot.llm,
                 dictionary: snapshot.replacements.dictionaryTerms,
                 onDelta: { _ in }
             )
-            guard !Task.isCancelled, generation == streamingGeneration, machine.state == .recording else { return }
+            guard !Task.isCancelled, generation == streamingGeneration, machine.state == .recording else {
+                if generation == streamingGeneration { streamingPolishTask = nil }
+                return
+            }
             let trimmed = returned.trimmingCharacters(in: .whitespacesAndNewlines)
             var polished = deps.replacer.apply(trimmed, stage: .llm).trimmingCharacters(in: .whitespacesAndNewlines)
             if polished.isEmpty || Self.isPunctuationOnly(polished) {
-                polished = segment.raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                polished = requestRaw.trimmingCharacters(in: .whitespacesAndNewlines)
             }
-            streaming.markPolished(id: segment.id, text: polished)
+            let applied = streaming.applyResult(requestRaw: requestRaw, text: polished)
+            if !applied {
+                Log.shared.event(.debug, .llm, "streaming_llm_stale", fields: [
+                    ("chars", String(requestRaw.count)),
+                ])
+            }
             streamingPolishTask = nil
             refreshRecordingPanel()
-            startNextStreamingPolishIfNeeded(snapshot: currentConfig)
+            maybeStartStreamingPolish(snapshot: currentConfig)
         } catch let error as LlmError where error == .cancelled {
             if generation == streamingGeneration { streamingPolishTask = nil }
         } catch is CancellationError {
@@ -692,7 +714,7 @@ final class VoicePipeline {
             ])
             enqueueCommit(text: polished.text, target: deps.clientProvider())
             refreshRecordingPanel()
-            startNextStreamingPolishIfNeeded(snapshot: currentConfig)
+            maybeStartStreamingPolish(snapshot: currentConfig)
             return
         }
         let text = streaming.remainingRaw

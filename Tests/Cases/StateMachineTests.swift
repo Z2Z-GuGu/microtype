@@ -49,6 +49,14 @@ enum StateMachineTests {
                 var sm2 = StateMachine()
                 _ = apply(&sm2, [.triggerPressed, .release, .asrFailed])
                 expectEqual(try? sm2.transition(.triggerPressed).get(), .recording)
+
+                var sm3 = StateMachine()
+                _ = apply(&sm3, [.triggerPressed, .release])
+                expectEqual(try? sm3.transition(.triggerPressed).get(), .recording, "transcribing can restart recording")
+
+                var sm4 = StateMachine()
+                _ = apply(&sm4, [.triggerPressed, .release, .asrFinal(polish: true)])
+                expectEqual(try? sm4.transition(.triggerPressed).get(), .recording, "polishing can restart recording")
             },
             TestCase("StateMachine.escReturnsToIdleFromEveryState") {
                 for state in [IMEState.idle, .recording, .transcribing, .polishing, .ready, .failed] {
@@ -63,9 +71,9 @@ enum StateMachineTests {
                     (.idle, .asrEmpty), (.idle, .llmFinished), (.idle, .commit), (.idle, .retry),
                     (.recording, .triggerPressed), (.recording, .asrFailed), (.recording, .asrFinal(polish: false)),
                     (.recording, .llmFinished), (.recording, .commit), (.recording, .retry),
-                    (.transcribing, .triggerPressed), (.transcribing, .release), (.transcribing, .llmFinished),
+                    (.transcribing, .release), (.transcribing, .llmFinished),
                     (.transcribing, .commit), (.transcribing, .retry),
-                    (.polishing, .triggerPressed), (.polishing, .release), (.polishing, .asrFailed),
+                    (.polishing, .release), (.polishing, .asrFailed),
                     (.polishing, .commit), (.polishing, .retry), (.polishing, .asrFinal(polish: false)),
                     (.ready, .release), (.ready, .asrFailed), (.ready, .asrFinal(polish: false)),
                     (.ready, .llmFinished), (.ready, .retry), (.ready, .asrEmpty),

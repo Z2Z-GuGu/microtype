@@ -1,7 +1,8 @@
 import AppKit
 
 /// Pixel-level checks for the simplified panel: raw text has no background; only the polished
-/// text gets the #d8f999 bottom-2/5 highlight band.
+/// text gets the #7BF1A8 bottom-2/5 highlight band, which is the same green as the volume meter;
+/// the header row stays visible in every panel state.
 enum PanelRenderTests {
     static var all: [TestCase] {
         [
@@ -12,7 +13,7 @@ enum PanelRenderTests {
                     polishFailed: false,
                     timings: PanelTimings()
                 )
-                expect(greenPixelCount(mode) > 500, "polished text must render the #d8f999 band")
+                expect(greenPixelCount(mode) > 500, "polished text must render the #7BF1A8 band")
             },
 
             TestCase("PanelRender.rawAndPolishingTextHaveNoGreenOrBlueBackground") {
@@ -25,7 +26,7 @@ enum PanelRenderTests {
                 expectEqual(greenPixelCount(failed), 0)
                 let transcribing = PreviewMode.transcribing(asr: "我们明天上午十点开会吧。", timings: timings)
                 expectEqual(greenPixelCount(transcribing), 0)
-                let recording = PreviewMode.recording(level: 0.5, duration: 1.0, optimized: "", pending: "我们明天上午十点开会吧。")
+                let recording = PreviewMode.recording(level: 0, duration: 1.0, optimized: "", pending: "我们明天上午十点开会吧。")
                 expectEqual(greenPixelCount(recording), 0)
                 expectEqual(bluePixelCount(recording), 0, "partial text no longer uses the old blue background")
             },
@@ -39,7 +40,7 @@ enum PanelRenderTests {
 
             TestCase("PanelRender.recordingShowsOnlyPolishedPrefixHighlighted") {
                 let mode = PreviewMode.recording(
-                    level: 0.5,
+                    level: 0,
                     duration: 1.0,
                     optimized: "语音正在输入的文本",
                     pending: "，呃，在 APP 聊天窗口"
@@ -51,9 +52,9 @@ enum PanelRenderTests {
                     polishFailed: false,
                     timings: PanelTimings()
                 ))
-                expect(green > 300, "polished prefix gets the #d8f999 band (green=\(green) full=\(fullGreen))")
+                expect(green > 300, "polished prefix gets the #7BF1A8 band (green=\(green) full=\(fullGreen))")
                 let pendingOnly = PreviewMode.recording(
-                    level: 0.5,
+                    level: 0,
                     duration: 1.0,
                     optimized: "",
                     pending: "语音正在输入的文本，呃，在 APP 聊天窗口"
@@ -61,7 +62,44 @@ enum PanelRenderTests {
                 expectEqual(greenPixelCount(pendingOnly), 0, "unoptimized tail is plain")
                 expect(green < fullGreen, "only the optimized part is highlighted, not the tail (green=\(green) full=\(fullGreen))")
             },
+
+            TestCase("PanelRender.accentColorIsShared7BF1A8") {
+                let color = PreviewCanvasView.accentColor.usingColorSpace(.sRGB)!
+                expectEqual(round(color.redComponent * 255), 123)
+                expectEqual(round(color.greenComponent * 255), 241)
+                expectEqual(round(color.blueComponent * 255), 168)
+                let meter = PreviewMode.recording(level: 1, duration: 1, optimized: "", pending: "")
+                expect(greenPixelCount(meter) > 300, "lit meter segments use the same #7BF1A8 green")
+            },
+
+            TestCase("PanelRender.headerStaysVisibleWhenNotRecording") {
+                let timings = PanelTimings()
+                for mode in [
+                    PreviewMode.ready(asr: "", polished: nil, polishFailed: false, timings: timings),
+                    PreviewMode.transcribing(asr: "", timings: timings),
+                ] {
+                    expectEqual(mode.panelHeight, PanelLayout.recordingHeaderHeight)
+                    expect(contentPixelCount(mode) > 40, "mic/gear icons are drawn on the header-only panel")
+                }
+            },
         ]
+    }
+
+    /// Counts pixels inside the box that are clearly darker than the panel background (icons).
+    @MainActor
+    private static func contentPixelCount(_ mode: PreviewMode) -> Int {
+        guard let rep = render(mode) else { return 0 }
+        let inset = Int(PanelLayout.shadowInset) + 4
+        var count = 0
+        for y in inset..<(rep.pixelsHigh - inset) {
+            for x in inset..<(rep.pixelsWide - inset) {
+                guard let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                if c.redComponent < 0.72 && c.greenComponent < 0.72 && c.blueComponent < 0.72 {
+                    count += 1
+                }
+            }
+        }
+        return count
     }
 
     @MainActor
@@ -82,9 +120,9 @@ enum PanelRenderTests {
         for y in 0..<rep.pixelsHigh {
             for x in 0..<rep.pixelsWide {
                 guard let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
-                if abs(c.redComponent - 216.0 / 255.0) < 0.03
-                    && abs(c.greenComponent - 249.0 / 255.0) < 0.03
-                    && abs(c.blueComponent - 153.0 / 255.0) < 0.03 {
+                if abs(c.redComponent - 123.0 / 255.0) < 0.04
+                    && abs(c.greenComponent - 241.0 / 255.0) < 0.04
+                    && abs(c.blueComponent - 168.0 / 255.0) < 0.04 {
                     count += 1
                 }
             }

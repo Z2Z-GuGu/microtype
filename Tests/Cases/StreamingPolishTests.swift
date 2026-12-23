@@ -1,8 +1,8 @@
 import AppKit
 import Foundation
 
-/// Live streaming polish during recording: segmentation, committed-prefix stripping, partial
-/// Space commits, fallback commits, and revision alignment.
+/// Live streaming polish during recording: whole-transcript coalesced requests, throttling,
+/// revision refresh, partial Space commits, fallback commits and failure handling.
 enum StreamingPolishTests {
     final class Flag {
         var released = false
@@ -12,76 +12,118 @@ enum StreamingPolishTests {
 
     static var all: [TestCase] {
         [
-            TestCase("SegmentSplitter.splitsOnPunctuationAndKeepsTail") {
-                let first = SegmentSplitter.split("语音正在输入的文本，呃，在 APP 聊天窗口")
-                expectEqual(first.segments, ["语音正在输入的文本，"])
-                expectEqual(first.tail, "呃，在 APP 聊天窗口")
-
-                let strong = SegmentSplitter.split("第一句话。第二句话！还在说")
-                expectEqual(strong.segments, ["第一句话。", "第二句话！"])
-                expectEqual(strong.tail, "还在说")
-
-                let shortWeak = SegmentSplitter.split("呃，好的")
-                expectEqual(shortWeak.segments, [], "short clause before a comma stays in the tail")
-                expectEqual(shortWeak.tail, "呃，好的")
-            },
-
-            TestCase("CommittedPrefix.stripsExactAndPunctuationRevisedPrefix") {
-                expectEqual(CommittedPrefix.strip("语音正在输入的文本，呃", committed: ["语音正在输入的文本，"]), "呃")
+            TestCase("CommittedPrefix.matchesPunctuationAndReportsRemainder") {
+                expectEqual(
+                    CommittedPrefix.remainderAfterMatching(prefix: "语音正在输入的文本，", in: "语音正在输入的文本, 呃"),
+                    ", 呃"
+                )
                 expectEqual(CommittedPrefix.strip("语音正在输入的文本, 呃", committed: ["语音正在输入的文本，"]), "呃")
                 expectEqual(CommittedPrefix.strip("语音正在输入的文本，呃", committed: []), "语音正在输入的文本，呃")
-                expectEqual(CommittedPrefix.strip("别的文本", committed: ["语音正在输入的文本"]), "别的文本")
+                expectNil(
+                    CommittedPrefix.remainderAfterMatching(prefix: "第一句话。", in: "第一句改了。第二"),
+                    "revised wording no longer matches the old prefix"
+                )
             },
 
-            TestCase("StreamingPolishState.polishesPrefixAndCommitsIt") {
+            TestCase("StreamingPolishState.fullRawRequestHighlightsAndUpdatesOnGrowth") {
                 var state = StreamingPolishState()
-                state.ingest(transcript: "语音正在输入的文本，呃", allowSegmentation: true)
+                state.ingest(transcript: "第一句话。", atMs: 0)
                 expectEqual(state.optimizedText, "")
-                expectEqual(state.pendingText, "语音正在输入的文本，呃")
-                let segment = state.nextPendingToPolish()
-                expectEqual(segment?.raw, "语音正在输入的文本，")
-                expectNil(state.nextPendingToPolish(), "only one segment may be polished at a time")
-                expectEqual(state.optimizedText, "", "still not highlighted until LLM finishes")
-                expect(state.markPolished(id: segment!.id, text: "语音正在输入的文本"))
+                expectEqual(state.pendingText, "第一句话。")
+                expectEqual(state.nextRequest(nowMs: 0), "第一句话。", "first request carries the whole raw transcript")
+                state.markRequestStarted(raw: "第一句话。", atMs: 0)
+                expectNil(state.nextRequest(nowMs: 1_000), "same raw and too early")
+                expectNil(state.nextRequest(nowMs: 2_000), "same raw is never re-sent")
+                expect(state.applyResult(requestRaw: "第一句话。", text: "第一句话。"))
+                expectEqual(state.optimizedText, "第一句话。")
+                expectEqual(state.pendingText, "")
+
+                // New speech arrives while the previous result is highlighted.
+                state.ingest(transcript: "第一句话。第二句话。", atMs: 2_500)
+                expectEqual(state.optimizedText, "第一句话。", "already polished prefix stays highlighted")
+                expectEqual(state.pendingText, "第二句话。")
+
+                // Within the throttle window no new request is sent even though text grew.
+                expectNil(state.nextRequest(nowMs: 1_500), "throttled until minIntervalMs")
+                // After the throttle window the request contains the *entire* raw transcript.
+                expectEqual(state.nextRequest(nowMs: 2_000), "第一句话。第二句话。")
+                state.markRequestStarted(raw: "第一句话。第二句话。", atMs: 2_000)
+                expect(state.applyResult(requestRaw: "第一句话。第二句话。", text: "第一句话。第二句话。"))
+                expectEqual(state.optimizedText, "第一句话。第二句话。")
+                expectEqual(state.pendingText, "")
+            },
+
+            TestCase("StreamingPolishState.waitsForEnoughNewCharactersOrInterval") {
+                var state = StreamingPolishState()
+                state.ingest(transcript: "第一句话。", atMs: 0)
+                expectEqual(state.nextRequest(nowMs: 0), "第一句话。")
+                state.markRequestStarted(raw: "第一句话。", atMs: 0)
+                state.applyResult(requestRaw: "第一句话。", text: "第一句话。")
+
+                state.ingest(transcript: "第一句话。好", atMs: 1_000)
+                expectNil(state.nextRequest(nowMs: 2_500), "one new character is not worth a request")
+
+                state.ingest(transcript: "第一句话。好的吧", atMs: 2_600)
+                expectEqual(state.nextRequest(nowMs: 2_600), "第一句话。好的吧", "enough new characters trigger one coalesced request")
+            },
+
+            TestCase("StreamingPolishState.revisionDropsStaleHighlightAndRefreshesWholeRaw") {
+                var state = StreamingPolishState()
+                state.ingest(transcript: "第一句话。", atMs: 0)
+                expectEqual(state.nextRequest(nowMs: 0), "第一句话。")
+                state.markRequestStarted(raw: "第一句话。", atMs: 0)
+                expect(state.applyResult(requestRaw: "第一句话。", text: "第一句话。"))
+                expectEqual(state.optimizedText, "第一句话。")
+
+                // ASR revises the earlier words: the old highlight can no longer be trusted.
+                state.ingest(transcript: "第一句改了。第二", atMs: 500)
+                expectEqual(state.optimizedText, "")
+                expectEqual(state.pendingText, "第一句改了。第二")
+                expect(!state.applyResult(requestRaw: "第一句话。", text: "过期结果"), "stale result is dropped")
+
+                // Throttled until the interval elapses, then the revised full raw is re-sent.
+                expectNil(state.nextRequest(nowMs: 1_000))
+                expectEqual(state.nextRequest(nowMs: 2_000), "第一句改了。第二")
+                state.markRequestStarted(raw: "第一句改了。第二", atMs: 2_000)
+                expect(state.applyResult(requestRaw: "第一句改了。第二", text: "第一句改了。第二"))
+                expectEqual(state.optimizedText, "第一句改了。第二")
+            },
+
+            TestCase("StreamingPolishState.takePolishedPrefixKeepsRemainderLive") {
+                var state = StreamingPolishState()
+                state.ingest(transcript: "语音正在输入的文本，呃", atMs: 0)
+                expectEqual(state.nextRequest(nowMs: 0), "语音正在输入的文本，呃")
+                state.markRequestStarted(raw: "语音正在输入的文本，呃", atMs: 0)
+                expect(state.applyResult(requestRaw: "语音正在输入的文本，呃", text: "语音正在输入的文本"))
+
+                state.ingest(transcript: "语音正在输入的文本，呃，在 APP 聊天窗口", atMs: 500)
                 expectEqual(state.optimizedText, "语音正在输入的文本")
-                expectEqual(state.pendingText, "呃")
+                expectEqual(state.pendingText, "在 APP 聊天窗口")
 
                 let taken = state.takePolishedPrefix()
                 expectEqual(taken?.text, "语音正在输入的文本")
-                expectEqual(taken?.raws, ["语音正在输入的文本，"])
-                expectEqual(state.committedSegments, ["语音正在输入的文本，"])
+                expectEqual(taken?.raws, ["语音正在输入的文本，呃，"])
+                expectEqual(state.committedSegments, ["语音正在输入的文本，呃，"])
                 expectEqual(state.optimizedText, "")
-                expectEqual(state.pendingText, "呃")
+                expectEqual(state.pendingText, "在 APP 聊天窗口")
                 expectNil(state.takePolishedPrefix(), "nothing left to commit")
+                expectEqual(
+                    CommittedPrefix.strip("语音正在输入的文本，呃，在 APP 聊天窗口", committed: state.committedSegments),
+                    "在 APP 聊天窗口",
+                    "final ASR strips the committed raw prefix"
+                )
             },
 
-            TestCase("StreamingPolishState.realignsWhenPartialTranscriptRevises") {
+            TestCase("StreamingPolishState.failureClearsHighlightAndStopsRequests") {
                 var state = StreamingPolishState()
-                state.ingest(transcript: "第一句话。第二", allowSegmentation: true)
-                let segment = state.nextPendingToPolish()!
-                state.markPolished(id: segment.id, text: "第一句话。")
-                expectEqual(state.optimizedText, "第一句话。")
-
-                // The ASR revises the first sentence: the old polished segment no longer matches.
-                state.ingest(transcript: "第一句话改了。第二", allowSegmentation: true)
-                expectEqual(state.optimizedText, "", "stale polish is dropped")
-                expectEqual(state.pendingText, "第一句话改了。第二")
-                let revised = state.nextPendingToPolish()
-                expectEqual(revised?.raw, "第一句话改了。")
-                expect(!state.markPolished(id: segment.id, text: "过期结果"), "stale LLM result is ignored")
-                expectEqual(state.optimizedText, "")
-            },
-
-            TestCase("StreamingPolishState.failureFallsBackToWholeRaw") {
-                var state = StreamingPolishState()
-                state.ingest(transcript: "第一句话。第二句话。", allowSegmentation: true)
-                let first = state.nextPendingToPolish()!
-                state.markPolished(id: first.id, text: "第一句话。")
-                expectEqual(state.optimizedText, "第一句话。")
+                state.ingest(transcript: "第一句话。第二句话。", atMs: 0)
+                expectEqual(state.nextRequest(nowMs: 0), "第一句话。第二句话。")
+                state.markRequestStarted(raw: "第一句话。第二句话。", atMs: 0)
+                expect(state.applyResult(requestRaw: "第一句话。第二句话。", text: "第一句话。第二句话。"))
                 state.markFailed()
                 expectEqual(state.optimizedText, "")
                 expectEqual(state.pendingText, "第一句话。第二句话。")
-                expectNil(state.takePolishedPrefix())
+                expectNil(state.nextRequest(nowMs: 10_000), "no further live requests after a failure")
             },
 
             TestCase("PanelControls.hitTestMicAndSettings") {
@@ -89,6 +131,56 @@ enum StreamingPolishTests {
                 expectEqual(PanelControls.control(at: NSPoint(x: 20, y: 20), boxSize: size), .mic)
                 expectEqual(PanelControls.control(at: NSPoint(x: size.width - 20, y: 20), boxSize: size), .settings)
                 expectNil(PanelControls.control(at: NSPoint(x: 200, y: 20), boxSize: size))
+            },
+
+            TestCase("StreamingPolish.throttlesFullRawRequestsAndUpdatesHighlight") {
+                let flag = Flag()
+                flag.partial = "第一句话。"
+                let asr = FakeAsr { _, _, _ in
+                    flag.released ? flag.finalText : flag.partial
+                }
+                let llm = FakeLlm { text, _, _, _ in
+                    if text.contains("第二句话") { return "完整润色" }
+                    return "首句润色"
+                }
+                let h = PipelineHarness(
+                    asr: asr,
+                    llm: llm,
+                    config: { $0.general.partialIntervalMs = 15 }
+                )
+                h.pipeline.triggerPressed()
+                await waitUntil { h.panel.lastOptimized == "首句润色" }
+                expectEqual(llm.calls.count, 1)
+                expectEqual(llm.calls.first?.text, "第一句话。", "first request contains whole raw transcript")
+
+                // Continuous speech grows the transcript rapidly; no extra LLM request fires
+                // before the throttle interval even though partial ticks keep arriving.
+                h.clock.advance(0.1)
+                flag.partial = "第一句话。第二句话。"
+                await waitUntil { h.panel.lastPending == "第二句话。" }
+                expectEqual(h.panel.lastOptimized, "首句润色", "old highlighted prefix stays while new text is plain")
+                try? await Task.sleep(nanoseconds: 90_000_000)
+                await drainMainActor()
+                expectEqual(llm.calls.count, 1, "continuous speech is coalesced, not sent per partial tick")
+
+                // After the interval one request carries the full raw transcript (both sentences).
+                h.clock.advance(1.9)
+                await waitUntil { llm.calls.count == 2 }
+                expectEqual(llm.calls[1].text, "第一句话。第二句话。", "second request resends full pre-optimization raw text")
+                await waitUntil { h.panel.lastOptimized == "完整润色" }
+                expectEqual(h.panel.lastPending, "", "entire transcript is now highlighted")
+
+                flag.released = true
+                flag.finalText = "第一句话。第二句话。"
+                h.pipeline.triggerReleased()
+                await h.pipeline.waitForCurrentWork()
+                expectEqual(h.pipeline.state, .ready)
+                expectEqual(h.pipeline.rawAsr, "第一句话。第二句话。")
+                expectEqual(h.panel.lastReady?.polished, "完整润色")
+                h.pipeline.commitPolished()
+                await h.pipeline.waitForCurrentWork()
+                expectEqual(h.client.inserted, ["完整润色"])
+                expectEqual(h.pipeline.state, .idle)
             },
 
             TestCase("StreamingPolish.livePolishHighlightsThenSpaceCommitsPrefix") {
@@ -99,32 +191,35 @@ enum StreamingPolishTests {
                     flag.released ? flag.finalText : flag.partial
                 }
                 let llm = FakeLlm { text, _, _, _ in
-                    if text == "语音正在输入的文本，" { return "语音正在输入的文本" }
-                    return "最终润色"
+                    if text.contains("在 APP") { return "最终润色" }
+                    return "语音正在输入的文本"
                 }
                 let h = PipelineHarness(
                     asr: asr,
                     llm: llm,
-                    config: { $0.general.partialIntervalMs = 20 }
+                    config: { $0.general.partialIntervalMs = 15 }
                 )
                 h.pipeline.triggerPressed()
                 await waitUntil { h.panel.lastOptimized == "语音正在输入的文本" }
-                expectEqual(h.panel.lastPending, "呃")
-                expectEqual(h.panel.lastPartial, "语音正在输入的文本呃")
+                expectEqual(llm.calls.first?.text, "语音正在输入的文本，呃")
+                expectEqual(h.panel.lastPending, "")
+
+                h.clock.advance(0.1)
+                flag.partial = "语音正在输入的文本，呃，在 APP 聊天窗口"
+                await waitUntil { h.panel.lastPending == "在 APP 聊天窗口" }
                 expectEqual(h.pipeline.state, .recording)
-                expectEqual(llm.calls.first?.text, "语音正在输入的文本，")
 
                 h.pipeline.commitPartialDuringRecording()
                 await waitUntil { h.client.inserted == ["语音正在输入的文本"] }
                 expectEqual(h.pipeline.state, .recording, "recording continues after a partial commit")
                 expectEqual(h.panel.lastOptimized, "", "committed prefix disappears from the panel")
-                await waitUntil { h.panel.lastPending == "呃" }
+                await waitUntil { h.panel.lastPending == "在 APP 聊天窗口" }
 
                 flag.released = true
                 h.pipeline.triggerReleased()
                 await h.pipeline.waitForCurrentWork()
                 expectEqual(h.pipeline.state, .ready)
-                expectEqual(h.pipeline.rawAsr, "呃，在 APP 聊天窗口", "final ASR strips the committed raw prefix")
+                expectEqual(h.pipeline.rawAsr, "在 APP 聊天窗口", "final ASR strips the committed raw prefix")
                 expectEqual(h.panel.lastReady?.polished, "最终润色")
                 h.pipeline.commitPolished()
                 await h.pipeline.waitForCurrentWork()
@@ -134,11 +229,14 @@ enum StreamingPolishTests {
 
             TestCase("StreamingPolish.spaceWithoutOptimizedTextCommitsEverythingAndEnds") {
                 let asr = FakeAsr { _, _, _ in "还没有标点的文本" }
-                let llm = FakeLlm.streaming(["不应调用"])
+                let llm = FakeLlm { _, _, _, _ in
+                    try await Task.sleep(nanoseconds: 10_000_000_000)
+                    return "不应显示"
+                }
                 let h = PipelineHarness(
                     asr: asr,
                     llm: llm,
-                    config: { $0.general.partialIntervalMs = 20 }
+                    config: { $0.general.partialIntervalMs = 15 }
                 )
                 h.pipeline.triggerPressed()
                 await waitUntil { h.panel.lastPending == "还没有标点的文本" }
@@ -150,7 +248,6 @@ enum StreamingPolishTests {
                 expectEqual(h.panel.last, .hide)
                 expectEqual(h.audio.cancelCount, 1)
                 expect(!h.ducker.active)
-                expectEqual(llm.calls.count, 0)
             },
 
             TestCase("StreamingPolish.spaceBeforeLlmFinishesCommitsRawWhole") {
@@ -165,7 +262,7 @@ enum StreamingPolishTests {
                 let h = PipelineHarness(
                     asr: asr,
                     llm: llm,
-                    config: { $0.general.partialIntervalMs = 20 }
+                    config: { $0.general.partialIntervalMs = 15 }
                 )
                 h.pipeline.triggerPressed()
                 await waitUntil { llm.calls.count >= 1 }
@@ -183,15 +280,74 @@ enum StreamingPolishTests {
                 let h = PipelineHarness(
                     asr: asr,
                     llm: llm,
-                    config: { $0.general.partialIntervalMs = 20 }
+                    config: { $0.general.partialIntervalMs = 15 }
                 )
                 h.pipeline.triggerPressed()
                 await waitUntil { llm.calls.count >= 1 && h.panel.lastPending == "第一句话。第二句话。" }
+                try? await Task.sleep(nanoseconds: 60_000_000)
+                await drainMainActor()
                 expectEqual(h.panel.lastOptimized, "", "failed LLM never leaves a highlighted prefix")
                 h.pipeline.commitPartialDuringRecording()
                 await h.pipeline.waitForCurrentWork()
                 expectEqual(h.client.inserted, ["第一句话。第二句话。"])
                 expectEqual(h.pipeline.state, .idle)
+            },
+
+            TestCase("StreamingPolish.pressingShiftAgainOnVisiblePanelStartsNewRecording") {
+                let asr = FakeAsr { _, _, _ in "你好" }
+                let h = PipelineHarness(asr: asr, config: { $0.llm.enabled = false })
+                h.pipeline.triggerPressed()
+                h.pipeline.triggerReleased()
+                await h.pipeline.waitForCurrentWork()
+                expectEqual(h.pipeline.state, .ready)
+                expect(h.panel.visible, "panel stays visible after result is ready")
+
+                // Panel is still visible; pressing Shift again starts a new recording on it.
+                h.pipeline.triggerPressed()
+                expectEqual(h.pipeline.state, .recording)
+                expectEqual(h.audio.startCount, 2)
+                expectEqual(h.panel.last, .recording, "existing panel switches back to recording")
+                expectEqual(h.client.inserted, [], "previous result was not committed")
+
+                // Releasing Shift stops recording again.
+                h.pipeline.triggerReleased()
+                await h.pipeline.waitForCurrentWork()
+                expectEqual(h.pipeline.state, .ready)
+                expectEqual(h.audio.stopCount, 2)
+                expectEqual(asr.calls.count, 2)
+
+                // While transcribing, pressing Shift cancels the old ASR and starts recording.
+                let slowAsr = FakeAsr { _, _, _ in
+                    try? await Task.sleep(nanoseconds: 500_000_000)
+                    return "慢速"
+                }
+                let h2 = PipelineHarness(asr: slowAsr, config: { $0.llm.enabled = false })
+                h2.pipeline.triggerPressed()
+                h2.pipeline.triggerReleased()
+                expectEqual(h2.pipeline.state, .transcribing)
+                h2.pipeline.triggerPressed()
+                expectEqual(h2.pipeline.state, .recording, "Shift during transcribing restarts recording")
+                expectEqual(h2.audio.startCount, 2)
+                expectEqual(h2.panel.last, .recording)
+                h2.pipeline.cancel()
+            },
+
+            TestCase("StreamingPolish.audioLevelCallbacksDoNotFloodPanelUpdates") {
+                let asr = FakeAsr.returning("你好")
+                let h = PipelineHarness(
+                    asr: asr,
+                    config: {
+                        $0.general.partialIntervalMs = 0
+                        $0.llm.enabled = false
+                    }
+                )
+                h.pipeline.triggerPressed()
+                let before = h.panel.events.count
+                for _ in 0..<40 {
+                    h.audio.emitLevel(db: -30)
+                }
+                expectEqual(h.panel.events.count, before, "level callbacks only update state; panel refreshes on the ticker")
+                h.pipeline.cancel()
             },
         ]
     }

@@ -25,17 +25,14 @@ extension PreviewPanel: PanelPresenting {
 
     func showTranscribing(asr: String, timings: PanelTimings) {
         update(mode: .transcribing(asr: asr, timings: timings))
-        if !isVisible { orderFrontRegardless() }
     }
 
     func showReady(asr: String, polished: String?, polishFailed: Bool, timings: PanelTimings) {
         update(mode: .ready(asr: asr, polished: polished, polishFailed: polishFailed, timings: timings))
-        if !isVisible { orderFrontRegardless() }
     }
 
     func showError(message: String, canRetry: Bool, timings: PanelTimings) {
         update(mode: .error(message: message, canRetry: canRetry, timings: timings))
-        if !isVisible { orderFrontRegardless() }
     }
 
     func hide() {

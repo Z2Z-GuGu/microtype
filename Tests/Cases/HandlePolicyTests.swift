@@ -98,7 +98,8 @@ enum HandlePolicyTests {
                 expectEqual(HandlePolicy.decide(event: f5, state: .idle, bindings: bindings), .triggerPressed)
                 expectEqual(HandlePolicy.decide(event: f5, state: .recording, bindings: bindings), .triggerPressed)
                 expectEqual(HandlePolicy.decide(event: f5, state: .ready, bindings: bindings), .triggerPressed)
-                expectEqual(HandlePolicy.decide(event: f5, state: .transcribing, bindings: bindings), .consume)
+                expectEqual(HandlePolicy.decide(event: f5, state: .transcribing, bindings: bindings), .triggerPressed)
+                expectEqual(HandlePolicy.decide(event: f5, state: .polishing, bindings: bindings), .triggerPressed)
                 // Unrelated function key still passes.
                 expectEqual(HandlePolicy.decide(event: KeyEvent(keyCode: KeyCode.f6), state: .idle, bindings: bindings), .passThrough)
             },

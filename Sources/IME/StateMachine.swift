@@ -47,6 +47,9 @@ struct StateMachine: Equatable, Sendable {
         case (.recording, .release):
             next = .transcribing
 
+        case (.transcribing, .triggerPressed), (.polishing, .triggerPressed):
+            next = .recording
+
         case (.transcribing, .asrFinal(let polish)):
             next = polish ? .polishing : .ready
 

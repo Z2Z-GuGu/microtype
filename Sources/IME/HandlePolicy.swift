@@ -35,10 +35,8 @@ enum HandlePolicy {
         // Regular trigger key (toggle mode) works in idle, recording, ready and failed states.
         if case .regular(let triggerCode, _) = bindings.trigger, event.keyCode == triggerCode {
             switch state {
-            case .idle, .recording, .ready, .failed:
+            case .idle, .recording, .ready, .failed, .transcribing, .polishing:
                 return .triggerPressed
-            case .transcribing, .polishing:
-                return .consume
             }
         }
 

@@ -34,11 +34,9 @@ enum PreviewMode: Equatable, Sendable {
         }
     }
 
-    /// Only recording shows the mic / meter / settings header and accepts mouse clicks.
-    var showsRecordingControls: Bool {
-        if case .recording = self { return true }
-        return false
-    }
+    /// Every visible panel state keeps the header row (mic / volume meter / settings gear)
+    /// and accepts clicks on its controls; only the hidden panel is click-through.
+    var showsHeader: Bool { self != .hidden }
 
     var panelHeight: CGFloat {
         switch self {
@@ -55,14 +53,15 @@ enum PreviewMode: Equatable, Sendable {
             let text = (polished?.isEmpty == false) ? (polished ?? asr) : asr
             return Self.textPanelHeight(text)
         case .error:
-            return 64
+            return PanelLayout.errorHeight
         }
     }
 
+    /// Height with the always-visible header row plus the text lines below it.
     static func textPanelHeight(_ text: String) -> CGFloat {
-        guard !text.isEmpty else { return PanelLayout.textBaseHeight }
+        guard !text.isEmpty else { return PanelLayout.recordingHeaderHeight }
         let lines = estimatedLineCount(text)
-        return PanelLayout.textBaseHeight + CGFloat(lines - 1) * PanelLayout.textLineHeight
+        return PanelLayout.recordingHeaderHeight + CGFloat(lines) * PanelLayout.textLineHeight
     }
 
     /// Rough line estimate matching the 14 pt font in the panel (24.5 CJK units per line,
@@ -104,8 +103,9 @@ enum PanelLayout {
     static let textInset: CGFloat = 14
     static let textFontSize: CGFloat = 14
     static let textLineHeight: CGFloat = 22
-    static let textBaseHeight: CGFloat = 48
     static let recordingHeaderHeight: CGFloat = 48
+    static let errorHeight: CGFloat = 84
+    static let textTopInset: CGFloat = 38
     static let maxTextLines = 8
     static let cjkUnitsPerLine: CGFloat = 24.5
 
