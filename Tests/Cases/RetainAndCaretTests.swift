@@ -202,6 +202,22 @@ enum RetainAndCaretTests {
                 expectNil(ClientBridge.usable(garbage, screenFrames: screens), "denormal firstRect reply is garbage")
                 let lineHeight = NSRect(x: 466, y: 413, width: 1, height: 21)
                 expectEqual(ClientBridge.usable(lineHeight, screenFrames: screens), lineHeight)
+                // View/field-sized rects are not caret lines.
+                expectNil(ClientBridge.usable(NSRect(x: 100, y: 200, width: 400, height: 21), screenFrames: screens))
+                expectNil(ClientBridge.usable(NSRect(x: 100, y: 200, width: 1, height: 300), screenFrames: screens))
+            },
+
+            TestCase("Caret.accessibilityRejectsWholeElementFrames") {
+                let fieldFrame = NSRect(x: 460, y: 1400, width: 300, height: 22)
+                // Empty field: AXBoundsForRange(0, 1) can return the entire field frame.
+                expect(!AccessibilityCaret.isCaretLike(fieldFrame, probe: CFRange(location: 0, length: 1), elementFrame: fieldFrame))
+                expect(!AccessibilityCaret.isCaretLike(NSRect(x: 460, y: 1400, width: 300, height: 400), probe: CFRange(location: 0, length: 1), elementFrame: fieldFrame))
+                // Real caret line and single-character probe.
+                expect(AccessibilityCaret.isCaretLike(NSRect(x: 470, y: 1403, width: 2, height: 18), probe: CFRange(location: 4, length: 0), elementFrame: fieldFrame))
+                expect(AccessibilityCaret.isCaretLike(NSRect(x: 470, y: 1403, width: 14, height: 18), probe: CFRange(location: 3, length: 1), elementFrame: fieldFrame))
+                // Zero-height or absurdly tall rects are not carets.
+                expect(!AccessibilityCaret.isCaretLike(NSRect(x: 470, y: 1403, width: 2, height: 0), probe: CFRange(location: 4, length: 0), elementFrame: fieldFrame))
+                expect(!AccessibilityCaret.isCaretLike(NSRect(x: 470, y: 1403, width: 2, height: 200), probe: CFRange(location: 4, length: 0), elementFrame: fieldFrame))
             },
 
             TestCase("Caret.candidateIndicesAndAXConversion") {

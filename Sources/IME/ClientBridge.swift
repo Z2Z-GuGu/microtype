@@ -97,7 +97,8 @@ enum CaretTrace {
             try? FileManager.default.removeItem(at: url)
         }
         let stamp = ISO8601DateFormatter().string(from: Date())
-        let data = Data(("\(stamp) " + parts.joined(separator: " ") + "\n").utf8)
+        let app = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "?"
+        let data = Data(("\(stamp) app=\(app) " + parts.joined(separator: " ") + "\n").utf8)
         if FileManager.default.fileExists(atPath: url.path) {
             if let handle = try? FileHandle(forWritingTo: url) {
                 _ = try? handle.seekToEnd()
@@ -125,6 +126,7 @@ enum AccessibilityCaret {
               CFGetTypeID(focusedValue) == AXUIElementGetTypeID() else { return nil }
         let focused = unsafeDowncast(focusedValue, to: AXUIElement.self)
         AXUIElementSetMessagingTimeout(focused, messagingTimeout)
+        let elementFrame = frame(of: focused)
         guard let rangeValue = copyAttribute(focused, kAXSelectedTextRangeAttribute),
               let range = cfRange(from: rangeValue) else { return nil }
         let caretEnd = range.location + max(0, range.length)
@@ -139,11 +141,61 @@ enum AccessibilityCaret {
         for probe in probes {
             guard let axRect = boundsForRange(focused, range: probe) else { continue }
             let cocoa = cocoaRect(fromAX: axRect)
-            if let valid = CaretGeometry.normalized(cocoa, screenFrames: screenFrames) {
+            guard let valid = CaretGeometry.normalized(cocoa, screenFrames: screenFrames) else { continue }
+            if isCaretLike(valid, probe: probe, elementFrame: elementFrame) {
                 return valid
             }
         }
         return nil
+    }
+
+    /// A caret probe may include one character, so its rect must look like a single line
+    /// fragment, not the whole text field/view frame that empty fields and web areas often
+    /// return for range (0, 1). Anchoring to such a frame lands the panel at the window's
+    /// top-left corner.
+    static func isCaretLike(_ rect: NSRect, probe: CFRange, elementFrame: NSRect?) -> Bool {
+        guard rect.height >= 4, rect.height <= 120 else { return false }
+        let maxWidth: CGFloat = probe.length <= 1 ? 80 : 600
+        guard rect.width >= 0, rect.width <= maxWidth else { return false }
+        if let frame = elementFrame, frame.width > 1, frame.height > 1 {
+            let nearLeft = abs(rect.minX - frame.minX) < 2
+            let nearTop = abs(rect.maxY - frame.maxY) < 3
+            let fullWidth = abs(rect.width - frame.width) < 4
+            let fullHeight = abs(rect.height - frame.height) < 4
+            if (nearLeft && nearTop && fullWidth) || (fullWidth && fullHeight) {
+                return false
+            }
+        }
+        return true
+    }
+
+    private static func frame(of element: AXUIElement) -> NSRect? {
+        if let value = copyAttribute(element, "AXFrame"), let rect = cgRect(from: value) {
+            return cocoaRect(fromAX: rect)
+        }
+        guard let positionValue = copyAttribute(element, "AXPosition"),
+              let sizeValue = copyAttribute(element, "AXSize"),
+              let origin = cgPoint(from: positionValue),
+              let size = cgSize(from: sizeValue) else { return nil }
+        return cocoaRect(fromAX: CGRect(origin: origin, size: size))
+    }
+
+    private static func cgPoint(from value: CFTypeRef) -> CGPoint? {
+        guard CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
+        let axValue = unsafeDowncast(value, to: AXValue.self)
+        guard AXValueGetType(axValue) == .cgPoint else { return nil }
+        var point = CGPoint.zero
+        guard AXValueGetValue(axValue, .cgPoint, &point) else { return nil }
+        return point
+    }
+
+    private static func cgSize(from value: CFTypeRef) -> CGSize? {
+        guard CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
+        let axValue = unsafeDowncast(value, to: AXValue.self)
+        guard AXValueGetType(axValue) == .cgSize else { return nil }
+        var size = CGSize.zero
+        guard AXValueGetValue(axValue, .cgSize, &size) else { return nil }
+        return size
     }
 
     /// Converts Quartz global display coordinates (origin top-left of the primary display,
@@ -222,7 +274,7 @@ final class ClientBridge: TextInserting {
     /// valid caret parks the panel at the left edge of the screen.
     static func usable(_ rect: NSRect, screenFrames: [NSRect]) -> NSRect? {
         if let normalized = CaretGeometry.normalized(rect, screenFrames: screenFrames),
-           normalized.height >= 4 {
+           normalized.height >= 4, normalized.height <= 120, normalized.width <= 200 {
             return normalized
         }
         // Only repair a literally zero-height layout point; tiny/negative-height rects are
@@ -238,6 +290,7 @@ final class ClientBridge: TextInserting {
             width: max(1, standardized.width),
             height: 18
         )
+        guard repaired.width <= 200 else { return nil }
         return CaretGeometry.normalized(repaired, screenFrames: screenFrames)
     }
 
@@ -245,60 +298,83 @@ final class ClientBridge: TextInserting {
         let screens = NSScreen.screens.map { $0.frame }
         var trace: [String] = []
         trace.append("client=\(client.map { String(describing: type(of: $0)) } ?? "nil")")
+        var found: (rect: NSRect, source: String)?
+        var selectedLocation = NSNotFound
+
         if let input = client as? IMKTextInput {
             let selected = input.selectedRange()
+            selectedLocation = selected.location
             trace.append("imk=1 selected=\(NSStringFromRange(selected))")
-            for index in Self.candidateIndices(selected: selected) {
+            imk: for index in Self.candidateIndices(selected: selected) {
                 let range = NSRange(location: index, length: 0)
                 let first = input.firstRect(forCharacterRange: range, actualRange: nil)
                 trace.append("firstRect[\(index)]=\(NSStringFromRect(first))")
                 if let rect = Self.usable(first, screenFrames: screens) {
-                    CaretTrace.write(trace + ["source=imk_firstRect", "rect=\(NSStringFromRect(rect))"])
-                    Log.shared.event(.debug, .ime, "caret_source", fields: [("source", "imk_firstRect")])
-                    return rect
+                    found = (rect, "imk_firstRect")
+                    break imk
                 }
                 // Some clients only answer a non-empty range query.
                 let charRange = NSRange(location: index, length: 1)
                 let firstChar = input.firstRect(forCharacterRange: charRange, actualRange: nil)
                 trace.append("firstRect1[\(index)]=\(NSStringFromRect(firstChar))")
                 if let rect = Self.usable(firstChar, screenFrames: screens) {
-                    CaretTrace.write(trace + ["source=imk_firstRect1", "rect=\(NSStringFromRect(rect))"])
-                    Log.shared.event(.debug, .ime, "caret_source", fields: [("source", "imk_firstRect1")])
-                    return rect
+                    found = (rect, "imk_firstRect1")
+                    break imk
                 }
                 var lineRect = NSRect.zero
                 _ = input.attributes(forCharacterIndex: index, lineHeightRectangle: &lineRect)
                 trace.append("attrs[\(index)]=\(NSStringFromRect(lineRect))")
                 if let rect = Self.usable(lineRect, screenFrames: screens) {
-                    CaretTrace.write(trace + ["source=imk_attributes", "rect=\(NSStringFromRect(rect))"])
-                    Log.shared.event(.debug, .ime, "caret_source", fields: [("source", "imk_attributes")])
-                    return rect
+                    found = (rect, "imk_attributes")
+                    break imk
                 }
             }
         } else {
             trace.append("imk=0")
         }
-        if let textClient = client as? NSTextInputClient {
-            let selected = textClient.selectedRange()
-            trace.append("textclient=1 selected=\(NSStringFromRange(selected))")
-            for index in Self.candidateIndices(selected: selected) {
-                let range = NSRange(location: index, length: 0)
-                let rect = textClient.firstRect(forCharacterRange: range, actualRange: nil)
-                trace.append("tcFirstRect[\(index)]=\(NSStringFromRect(rect))")
-                if let valid = Self.usable(rect, screenFrames: screens) {
-                    CaretTrace.write(trace + ["source=textclient", "rect=\(NSStringFromRect(valid))"])
-                    Log.shared.event(.debug, .ime, "caret_source", fields: [("source", "textclient")])
-                    return valid
+        if found == nil {
+            if let textClient = client as? NSTextInputClient {
+                let selected = textClient.selectedRange()
+                selectedLocation = selected.location
+                trace.append("textclient=1 selected=\(NSStringFromRange(selected))")
+                for index in Self.candidateIndices(selected: selected) {
+                    let range = NSRange(location: index, length: 0)
+                    let rect = textClient.firstRect(forCharacterRange: range, actualRange: nil)
+                    trace.append("tcFirstRect[\(index)]=\(NSStringFromRect(rect))")
+                    if let valid = Self.usable(rect, screenFrames: screens) {
+                        found = (valid, "textclient")
+                        break
+                    }
+                }
+            } else {
+                trace.append("textclient=0")
+            }
+        }
+
+        // When the client reports the caret at index 0, its query can return the view/field
+        // origin (panel lands at the window's top-left) especially in empty fields; typing any
+        // character makes it work. Cross-check those (and oversized "caret" rects) against a
+        // tightly validated Accessibility caret rect.
+        let suspicious = found.map { $0.rect.width > 60 || $0.rect.height > 60 } ?? true
+        let wantAX = found == nil || suspicious || selectedLocation == 0 || selectedLocation == NSNotFound
+        if wantAX {
+            trace.append("axTrusted=\(AXIsProcessTrusted() ? 1 : 0)")
+            if let ax = AccessibilityCaret.caretRect(screenFrames: screens) {
+                trace.append("ax=\(NSStringFromRect(ax)) imk=\(found.map { NSStringFromRect($0.rect) } ?? "nil")")
+                let differs = found.map {
+                    abs($0.rect.minX - ax.minX) > 40 || abs($0.rect.minY - ax.minY) > 40
+                } ?? true
+                if found == nil || suspicious || (selectedLocation == 0 && differs) {
+                    CaretTrace.write(trace + ["source=accessibility", "rect=\(NSStringFromRect(ax))"])
+                    Log.shared.event(.debug, .ime, "caret_source", fields: [("source", "accessibility")])
+                    return ax
                 }
             }
-        } else {
-            trace.append("textclient=0")
         }
-        trace.append("axTrusted=\(AXIsProcessTrusted() ? 1 : 0)")
-        if let rect = AccessibilityCaret.caretRect(screenFrames: screens) {
-            CaretTrace.write(trace + ["source=accessibility", "rect=\(NSStringFromRect(rect))"])
-            Log.shared.event(.debug, .ime, "caret_source", fields: [("source", "accessibility")])
-            return rect
+        if let found {
+            CaretTrace.write(trace + ["source=\(found.source)", "rect=\(NSStringFromRect(found.rect))"])
+            Log.shared.event(.debug, .ime, "caret_source", fields: [("source", found.source)])
+            return found.rect
         }
         let fallback = CaretGeometry.mouseFallback()
         trace.append("mouse=\(NSStringFromRect(fallback))")

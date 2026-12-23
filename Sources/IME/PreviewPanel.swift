@@ -18,6 +18,8 @@ final class PreviewPanel: NSPanel {
     var inputDeviceMenuProvider: (() -> (choices: [InputDeviceChoice], selectedUID: String))?
     var onInputDeviceSelected: ((String) -> Void)?
     var onOpenSettings: (() -> Void)?
+    /// Fired when the panel transitions between hidden and visible (used to arm global Esc).
+    var onVisibilityChange: ((Bool) -> Void)?
 
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
@@ -76,6 +78,7 @@ final class PreviewPanel: NSPanel {
         if newMode == .hidden {
             if oldMode != .hidden {
                 orderOut(nil)
+                onVisibilityChange?(false)
             }
             return
         }
@@ -104,6 +107,7 @@ final class PreviewPanel: NSPanel {
         }
         if oldMode == .hidden {
             canvas.window?.invalidateCursorRects(for: canvas)
+            onVisibilityChange?(true)
         }
     }
 

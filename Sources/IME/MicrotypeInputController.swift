@@ -23,6 +23,12 @@ final class MicrotypeInputController: IMKInputController {
             )
             switch action {
             case .passThrough:
+                // Error panels are shown after the state machine returns to idle; Escape must
+                // still dismiss any visible panel even though idle keys normally pass through.
+                if keyEvent.isEscape, runtime.panel.mode != .hidden {
+                    runtime.pipeline.cancel()
+                    return true
+                }
                 return false
             case .openSettings:
                 SettingsWindowController.shared.showSettings()

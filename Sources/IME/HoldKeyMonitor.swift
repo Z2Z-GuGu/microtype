@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import CoreGraphics
 import Foundation
 
@@ -10,12 +11,36 @@ final class HoldTapEngine: @unchecked Sendable {
     private let holdMs: Double
     private let timerQueue = DispatchQueue(label: "com.microtype.holdkey.timer")
     private let onEvent: @MainActor @Sendable (HoldEvent) -> Void
+    private let onEscape: @MainActor @Sendable () -> Void
     private var port: CFMachPort?
+    private var interceptEscape = false
+    private var activeTap = false
 
-    init(trigger: TriggerSpec, holdMs: Double, mode: HoldKeyDetector.Mode, onEvent: @escaping @MainActor @Sendable (HoldEvent) -> Void) {
+    init(
+        trigger: TriggerSpec,
+        holdMs: Double,
+        mode: HoldKeyDetector.Mode,
+        onEvent: @escaping @MainActor @Sendable (HoldEvent) -> Void,
+        onEscape: @escaping @MainActor @Sendable () -> Void
+    ) {
         self.detector = HoldKeyDetector(trigger: trigger, holdMs: holdMs, mode: mode)
         self.holdMs = holdMs
         self.onEvent = onEvent
+        self.onEscape = onEscape
+    }
+
+    /// The panel is visible: Escape should close it even if the focused app swallows the key
+    /// before it reaches the input method (native menu key equivalents / cancel buttons).
+    func setInterceptEscape(_ enabled: Bool) {
+        lock.lock()
+        interceptEscape = enabled
+        lock.unlock()
+    }
+
+    func setActiveTap(_ active: Bool) {
+        lock.lock()
+        activeTap = active
+        lock.unlock()
     }
 
     private static func nowMs() -> Double {
@@ -51,7 +76,9 @@ final class HoldTapEngine: @unchecked Sendable {
         }
     }
 
-    func handleTapEvent(type: CGEventType, event: CGEvent) {
+    /// Returns true when the event must be swallowed (only possible with an active tap).
+    @discardableResult
+    func handleTapEvent(type: CGEventType, event: CGEvent) -> Bool {
         // The window server disables a tap that timed out or was disabled by the user; without
         // re-enabling it hold-to-talk silently stops until the input source is reactivated.
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
@@ -63,11 +90,12 @@ final class HoldTapEngine: @unchecked Sendable {
                 CGEvent.tapEnable(tap: port, enable: true)
                 Log.shared.event(.warn, .ime, "holdkey_tap_reenabled", fields: [("type", String(type.rawValue))])
             }
-            return
+            return false
         }
         let now = Self.nowMs()
         var events: [HoldEvent] = []
         var shouldScheduleTimer = false
+        var escapeConsumed = false
         lock.lock()
         switch type {
         case .flagsChanged:
@@ -79,6 +107,15 @@ final class HoldTapEngine: @unchecked Sendable {
             let modifiers = Self.keyModifiers(from: event.flags)
             let keyCode = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
             let isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+            if keyCode == KeyCode.escape, !isRepeat, interceptEscape {
+                escapeConsumed = activeTap
+                lock.unlock()
+                let handler = onEscape
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated { handler() }
+                }
+                return escapeConsumed
+            }
             events = detector.handleKeyDown(keyCode: keyCode, modifiers: modifiers, isRepeat: isRepeat, at: now)
         case .keyUp:
             let keyCode = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
@@ -94,6 +131,7 @@ final class HoldTapEngine: @unchecked Sendable {
                 self?.timerFired()
             }
         }
+        return false
     }
 
     private func timerFired() {
@@ -123,6 +161,7 @@ final class HoldKeyMonitor {
     private var runLoopSource: CFRunLoopSource?
     private var trigger: TriggerSpec
     private var holdMs: Double
+    private var interceptEscape = false
 
     private(set) var isRunning = false
     private(set) var isDegraded = false
@@ -146,7 +185,10 @@ final class HoldKeyMonitor {
     /// Starts the listen-only tap for a modifier trigger. Regular-key triggers never need a tap.
     /// Returns true when the tap is active (not degraded).
     @discardableResult
-    func start(onEvent: @escaping @MainActor @Sendable (HoldEvent) -> Void) -> Bool {
+    func start(
+        onEvent: @escaping @MainActor @Sendable (HoldEvent) -> Void,
+        onEscape: @escaping @MainActor @Sendable () -> Void = {}
+    ) -> Bool {
         stop()
         if case .regular = trigger {
             isDegraded = false
@@ -158,7 +200,8 @@ final class HoldKeyMonitor {
         if !permission {
             isDegraded = true
         }
-        let newEngine = HoldTapEngine(trigger: trigger, holdMs: holdMs, mode: mode, onEvent: onEvent)
+        let newEngine = HoldTapEngine(trigger: trigger, holdMs: holdMs, mode: mode, onEvent: onEvent, onEscape: onEscape)
+        newEngine.setInterceptEscape(interceptEscape)
         let mask: CGEventMask = (1 << CGEventType.flagsChanged.rawValue)
             | (1 << CGEventType.keyDown.rawValue)
             | (1 << CGEventType.keyUp.rawValue)
@@ -166,27 +209,45 @@ final class HoldKeyMonitor {
         let callback: CGEventTapCallBack = { _, type, event, userInfo in
             if let userInfo {
                 let engine = Unmanaged<HoldTapEngine>.fromOpaque(userInfo).takeUnretainedValue()
-                engine.handleTapEvent(type: type, event: event)
+                if engine.handleTapEvent(type: type, event: event) {
+                    return nil
+                }
             }
             return Unmanaged.passUnretained(event)
         }
-        guard let port = CGEvent.tapCreate(
+        // An active tap can swallow Escape while the panel is visible; it needs Accessibility
+        // permission. Fall back to a listen-only tap, which still cancels via the callback.
+        var options: CGEventTapOptions = AXIsProcessTrusted() ? .defaultTap : .listenOnly
+        var port = CGEvent.tapCreate(
             tap: .cgSessionEventTap,
             place: .headInsertEventTap,
-            options: .listenOnly,
+            options: options,
             eventsOfInterest: mask,
             callback: callback,
             userInfo: userInfo
-        ) else {
+        )
+        if port == nil, options == .defaultTap {
+            options = .listenOnly
+            port = CGEvent.tapCreate(
+                tap: .cgSessionEventTap,
+                place: .headInsertEventTap,
+                options: options,
+                eventsOfInterest: mask,
+                callback: callback,
+                userInfo: userInfo
+            )
+        }
+        guard let port else {
             // No Input Monitoring permission: degrade to two-stage toggle presses.
             mode = .toggle
             isDegraded = true
             isRunning = false
-            let fallback = HoldTapEngine(trigger: trigger, holdMs: holdMs, mode: .toggle, onEvent: onEvent)
+            let fallback = HoldTapEngine(trigger: trigger, holdMs: holdMs, mode: .toggle, onEvent: onEvent, onEscape: onEscape)
             engine = fallback
             Log.shared.event(.warn, .ime, "holdkey_degraded", fields: [("reason", "tap_create_failed")])
             return false
         }
+        newEngine.setActiveTap(options == .defaultTap)
         if mode == .toggle {
             newEngine.setMode(.toggle)
         }
@@ -234,5 +295,10 @@ final class HoldKeyMonitor {
 
     func reset() {
         engine?.reset()
+    }
+
+    func setInterceptEscape(_ enabled: Bool) {
+        interceptEscape = enabled
+        engine?.setInterceptEscape(enabled)
     }
 }

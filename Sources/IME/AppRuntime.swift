@@ -73,6 +73,9 @@ final class AppRuntime {
         panel.onOpenSettings = {
             SettingsWindowController.shared.showSettings()
         }
+        panel.onVisibilityChange = { [weak self] visible in
+            self?.holdMonitor.setInterceptEscape(visible)
+        }
         holdMonitor.reconfigure(trigger: appliedTrigger, holdMs: appliedHoldMs)
         configManager.onChange = { [weak self] snapshot in
             self?.configurationChanged(snapshot)
@@ -103,7 +106,7 @@ final class AppRuntime {
 
     private func startHoldMonitor() {
         holdMonitor.reconfigure(trigger: appliedTrigger, holdMs: appliedHoldMs)
-        _ = holdMonitor.start { [weak self] event in
+        _ = holdMonitor.start(onEvent: { [weak self] event in
             guard let self, self.isActive else { return }
             switch event {
             case .holdBegan:
@@ -115,7 +118,13 @@ final class AppRuntime {
                 self.refreshClientFromActiveController()
                 self.pipeline.triggerPressed()
             }
-        }
+        }, onEscape: { [weak self] in
+            // Global fallback: some apps consume Escape (menu key equivalents / cancel
+            // buttons) before IMK's `handle` sees it. The panel visibility flag arms this.
+            guard let self, self.isActive else { return }
+            guard self.pipeline.state != .idle || self.panel.mode != .hidden else { return }
+            self.pipeline.cancel()
+        })
         usingDegradedToggle = appliedTrigger.isModifier && holdMonitor.isDegraded && !holdMonitor.isRunning
         if usingDegradedToggle {
             Log.shared.event(.warn, .ime, "holdkey_degraded_toggle", fields: [("key", "f5")])
