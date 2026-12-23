@@ -825,6 +825,7 @@ final class DebugPageController: NSObject, SettingsPageController {
             _ = CGRequestListenEventAccess()
         }
         refreshPermissions()
+        AppRuntime.shared.refreshHoldMonitorIfActive()
     }
 
     private func openLogDirectory() {

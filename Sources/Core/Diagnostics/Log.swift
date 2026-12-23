@@ -3,7 +3,8 @@ import os
 
 enum AppInfo {
     static let version = "0.1.0"
-    static let bundleIdentifier = "com.microtype.ime"
+    static let bundleIdentifier = "com.microtype.inputmethod.microtype"
+    static let connectionName = bundleIdentifier + "_Connection"
     static let subsystem = "com.microtype.ime"
 }
 

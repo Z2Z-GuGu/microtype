@@ -7,7 +7,7 @@
 	<key>CFBundleExecutable</key>
 	<string>Microtype</string>
 	<key>CFBundleIdentifier</key>
-	<string>com.microtype.ime</string>
+	<string>com.microtype.inputmethod.microtype</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
@@ -25,20 +25,57 @@
 	<key>LSUIElement</key>
 	<true/>
 	<key>LSBackgroundOnly</key>
-	<true/>
+	<false/>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Microtype 需要麦克风把你说的内容变成文字。</string>
 	<key>InputMethodConnectionName</key>
-	<string>com.microtype.ime_Connection</string>
+	<string>com.microtype.inputmethod.microtype_Connection</string>
 	<key>InputMethodServerControllerClass</key>
-	<string>Microtype.MicrotypeInputController</string>
+	<string>MicrotypeInputController</string>
+	<key>ComponentInputModeDict</key>
+	<dict>
+		<key>tsInputModeListKey</key>
+		<dict>
+			<key>com.microtype.inputmethod.microtype.dictation</key>
+			<dict>
+				<key>TISInputSourceID</key>
+				<string>com.microtype.inputmethod.microtype.dictation</string>
+				<key>TISIntendedLanguage</key>
+				<string>zh-Hans</string>
+				<key>tsInputModeIsVisibleKey</key>
+				<true/>
+				<key>tsInputModeAlternateMenuIconFileKey</key>
+				<string>menu_icon.pdf</string>
+				<key>tsInputModeMenuIconFileKey</key>
+				<string>menu_icon.pdf</string>
+				<key>tsInputModePaletteIconFileKey</key>
+				<string>menu_icon.pdf</string>
+				<key>tsInputModeDefaultStateKey</key>
+				<true/>
+				<key>tsInputModePrimaryInScriptKey</key>
+				<true/>
+				<key>tsInputModeScriptKey</key>
+				<string>smSimpChinese</string>
+				<key>tsInputModeKeyEquivalentKey</key>
+				<string></string>
+				<key>tsInputModeKeyEquivalentModifiersKey</key>
+				<integer>4608</integer>
+			</dict>
+		</dict>
+		<key>tsVisibleInputModeOrderedArrayKey</key>
+		<array>
+			<string>com.microtype.inputmethod.microtype.dictation</string>
+		</array>
+	</dict>
 	<key>tsInputMethodCharacterRepertoireKey</key>
 	<array>
+		<string>Hans</string>
+		<string>Hant</string>
 		<string>Latn</string>
 	</array>
-	<key>TISInputSourceID</key>
-	<string>com.microtype.ime</string>
+	<key>tsInputMethodIconFileKey</key>
+	<string>menu_icon.pdf</string>
 </dict>
 </plist>

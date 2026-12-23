@@ -14,6 +14,6 @@ hdiutil create -volname "Microtype" -srcfolder "$stage" -ov -format UDZO "$dmg" 
 # Verify: mount, check contents, list signature, detach.
 mnt=$(hdiutil attach -nobrowse -readonly -mountpoint "$BUILD_DIR/dmg-mnt" "$dmg" | tail -1)
 [[ -d "$BUILD_DIR/dmg-mnt/Microtype.app" && -L "$BUILD_DIR/dmg-mnt/Applications" ]] || { hdiutil detach "$BUILD_DIR/dmg-mnt" >/dev/null 2>&1; fail "dmg contents invalid"; }
-codesign -dv "$BUILD_DIR/dmg-mnt/Microtype.app" 2>&1 | grep -q "Identifier=com.microtype.ime" || { hdiutil detach "$BUILD_DIR/dmg-mnt" >/dev/null 2>&1; fail "codesign -dv unreadable"; }
+codesign -dv "$BUILD_DIR/dmg-mnt/Microtype.app" 2>&1 | grep -q "Identifier=com.microtype.inputmethod.microtype" || { hdiutil detach "$BUILD_DIR/dmg-mnt" >/dev/null 2>&1; fail "codesign -dv unreadable"; }
 hdiutil detach "$BUILD_DIR/dmg-mnt" >/dev/null
 log "package OK: $dmg"

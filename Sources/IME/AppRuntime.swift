@@ -21,6 +21,10 @@ final class AppRuntime {
     private var appliedHoldMs: Double
     private var signalSources: [DispatchSourceSignal] = []
     private var started = false
+    /// True between IMK `activateServer` and `deactivateServer`. The global hold-key monitor
+    /// only runs while Microtype is the active input source (or launched as an IME), so a
+    /// standalone launch or another input source never triggers recording/panels.
+    private(set) var isActive = false
     /// True when a modifier trigger has no event tap (missing Input Monitoring) and we fall
     /// back to a regular-key two-stage toggle (F5) handled through the IME event stream.
     private(set) var usingDegradedToggle = false
@@ -59,7 +63,6 @@ final class AppRuntime {
     func start() {
         guard !started else { return }
         started = true
-        startHoldMonitor()
         configManager.startWatching()
         installSignalHandlers()
         Log.shared.event(.info, .ime, "runtime_started", fields: [
@@ -82,7 +85,7 @@ final class AppRuntime {
     private func startHoldMonitor() {
         holdMonitor.reconfigure(trigger: appliedTrigger, holdMs: appliedHoldMs)
         _ = holdMonitor.start { [weak self] event in
-            guard let self else { return }
+            guard let self, self.isActive else { return }
             switch event {
             case .holdBegan:
                 self.pipeline.triggerPressed()
@@ -98,6 +101,13 @@ final class AppRuntime {
         }
     }
 
+    /// Re-evaluates the hold-key monitor after the user grants Input Monitoring from the
+    /// debug page, so hold-to-talk starts working without switching input sources.
+    func refreshHoldMonitorIfActive() {
+        guard isActive, pipeline.state != .recording else { return }
+        startHoldMonitor()
+    }
+
     private func configurationChanged(_ snapshot: ConfigSnapshot) {
         replacer.update(rules: snapshot.replacements.rules)
         let trigger = snapshot.general.triggerSpec
@@ -106,7 +116,7 @@ final class AppRuntime {
         appliedTrigger = trigger
         appliedHoldMs = holdMs
         // Do not drop the release event of an in-flight recording; apply on the next start.
-        guard pipeline.state != .recording else { return }
+        guard isActive, pipeline.state != .recording else { return }
         startHoldMonitor()
     }
 
@@ -116,11 +126,13 @@ final class AppRuntime {
 
     func activate(client: Any?) {
         bridge.client = client as AnyObject?
+        isActive = true
         let stateBefore = pipeline.state
         if stateBefore != .idle {
             pipeline.deactivate()
         }
         panel.hidePanel()
+        startHoldMonitor()
         let mic = AVCaptureDevice.authorizationStatus(for: .audio)
         let monitor = HoldKeyMonitor.hasListenPermission()
         Log.shared.event(.info, .ime, "server_activated", fields: [
@@ -136,14 +148,21 @@ final class AppRuntime {
     }
 
     func deactivate(client: Any?) {
+        isActive = false
         pipeline.deactivate()
+        holdMonitor.stop()
+        usingDegradedToggle = false
+        panel.hidePanel()
         bridge.client = nil
         Log.shared.event(.info, .ime, "server_deactivated")
     }
 
     func processWillExit() {
+        isActive = false
         pipeline.processWillExit()
         holdMonitor.stop()
+        usingDegradedToggle = false
+        panel.hidePanel()
         configManager.stopWatching()
         Log.shared.event(.info, .ime, "runtime_stopped")
     }

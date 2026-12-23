@@ -1,6 +1,7 @@
 import AppKit
 import InputMethodKit
 
+@objc(MicrotypeInputController)
 final class MicrotypeInputController: IMKInputController {
     override func handle(_ event: NSEvent, client sender: Any!) -> Bool {
         guard event.type == .keyDown || event.type == .keyUp else { return false }

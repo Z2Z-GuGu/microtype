@@ -26,5 +26,6 @@ func allTests() -> [TestCase] {
     tests += ReplacerTests.all
     tests += SettingsWritebackTests.all
     tests += HttpDumpTests.all
+    tests += InfoPlistTests.all
     return tests
 }

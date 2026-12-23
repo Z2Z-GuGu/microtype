@@ -71,6 +71,8 @@ build_app() {
   cp "$ROOT/Resources/Info.plist" "$tmp/Contents/Info.plist"
   printf 'APPL????' > "$tmp/Contents/PkgInfo"
   defaults=("$ROOT"/Resources/defaults/*.toml(N)); (( ${#defaults[@]} )) && cp "${defaults[@]}" "$tmp/Contents/Resources/defaults/"
+  [[ -f "$ROOT/Resources/menu_icon.pdf" ]] && cp "$ROOT/Resources/menu_icon.pdf" "$tmp/Contents/Resources/"
+  [[ -f "$ROOT/Resources/InfoPlist.strings" ]] && cp "$ROOT/Resources/InfoPlist.strings" "$tmp/Contents/Resources/"
   plutil -lint "$tmp/Contents/Info.plist" >/dev/null || fail "Info.plist lint failed"
   if command -v codesign >/dev/null 2>&1; then
     codesign --force --sign - --timestamp=none "$tmp" >/dev/null 2>&1 || log "warning: ad-hoc codesign failed"

@@ -9,9 +9,11 @@ scripts/build.sh          # 编译 Microtype.app（Debug，warnings as errors）
 scripts/install-dev.sh    # 拷贝到 ~/Library/Input Methods/
 ```
 
-1. 系统设置 → 键盘 → 输入法 → 编辑 → 添加 **Microtype**（列表不出现则注销重登）。
-2. 切到 Microtype 输入源，按 `v` 打开配置窗口，填写 ASR / LLM 的 `base_url`、`model`、`api_key` 并点"测试"。
+1. 系统设置 → 键盘 → 输入法 → 编辑 → 添加 **Microtype**（在「简体中文」分类下；列表不出现则先关闭重开系统设置，或注销重登）。
+2. 切到 Microtype 输入源，按 `v`（或点菜单栏波形图标 →「打开设置…」）打开配置窗口，填写 ASR / LLM 的 `base_url`、`model`、`api_key` 并点"测试"；在「调试」页点「请求麦克风」「请求输入监控」完成授权。
 3. 在 Notes / 浏览器文本框 / Slack / VS Code / Terminal 中：按住 Shift 说话 → 松开 → 空格提交。
+
+退出或再次打开设置：点菜单栏的 Microtype 波形图标（「退出 Microtype」/「打开设置…」）；也可在终端执行 `killall Microtype`。
 
 ## 配置文件
 
@@ -36,7 +38,11 @@ scripts/package.sh                 # 生成 build/Microtype.dmg
 
 ## 故障排查
 
-- 输入法列表里没有 Microtype：确认已运行 `scripts/install-dev.sh`，然后注销重登。
+- 输入法列表里没有 Microtype：
+  - 确认 `~/Library/Input Methods/Microtype.app` 存在，且没有把旧副本放在 `/Library/Input Methods/`（两份同名会冲突；有则执行 `sudo rm -rf '/Library/Input Methods/Microtype.app'` 后重跑 `scripts/install-dev.sh`）。
+  - 系统设置窗口会缓存输入源列表，安装后请关闭并重开「系统设置」；仍没有则注销重登。
+  - bundle id 必须包含 `.inputmethod.` 段（当前为 `com.microtype.inputmethod.microtype`），否则 macOS 不会把应用登记为输入法。
 - 长按 Shift 没反应：系统设置 → 隐私与安全性 → 输入监控，允许 Microtype；不授权会自动降级为"按一下开始/再按一下结束"。
+- 弹出"没有麦克风权限"且面板关不掉：说明当前不是以输入法身份激活却触发了录音（旧版本全局监听导致）。点菜单栏 Microtype 图标 →「退出 Microtype」，或终端 `killall Microtype`；重新安装当前版本后，只有切到 Microtype 输入源时才会监听按键，按 `Esc` 或切走输入源即可关闭面板。麦克风权限在设置 → 调试页点「请求麦克风」授权。
 - 识别失败：按 `v` 打开设置 → 调试页查看事件；必要时打开 `debug.toml` 的 `dump_http`，日志位于 `~/Library/Logs/Microtype`。
 - 密码输入框（安全输入）中不会录音，面板会提示。
