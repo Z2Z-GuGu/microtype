@@ -7,9 +7,10 @@ final class MicrotypeInputController: IMKInputController {
         guard event.type == .keyDown || event.type == .keyUp else { return false }
         nonisolated(unsafe) let unsafeEvent = event
         nonisolated(unsafe) let unsafeSender = sender
+        nonisolated(unsafe) let fallbackClient = self.client() as AnyObject?
         return MainActor.assumeIsolated {
             let runtime = AppRuntime.shared
-            runtime.attachClient(unsafeSender as AnyObject?)
+            runtime.attachClient((unsafeSender as AnyObject?) ?? fallbackClient)
             let keyEvent = KeyEvent(nsEvent: unsafeEvent)
             let action = HandlePolicy.decide(
                 event: keyEvent,
@@ -48,8 +49,9 @@ final class MicrotypeInputController: IMKInputController {
 
     override func activateServer(_ sender: Any!) {
         nonisolated(unsafe) let unsafeSender = sender
+        nonisolated(unsafe) let fallbackClient = self.client() as AnyObject?
         MainActor.assumeIsolated {
-            AppRuntime.shared.activate(client: unsafeSender)
+            AppRuntime.shared.activate(client: (unsafeSender as AnyObject?) ?? fallbackClient)
         }
     }
 

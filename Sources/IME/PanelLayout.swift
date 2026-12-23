@@ -43,13 +43,23 @@ enum PanelLayout {
     static let margin: CGFloat = 8
 
     static func origin(cursorRect: NSRect, panelSize: NSSize, screenFrames: [NSRect]) -> NSPoint {
-        let cursor = NSPoint(x: cursorRect.midX, y: cursorRect.midY)
-        let screen = screenFrames.first(where: { $0.contains(cursor) })
-            ?? screenFrames.max(by: { area($0.intersection(cursorRect)) < area($1.intersection(cursorRect)) })
+        let rect = (cursorRect.origin.x.isFinite && cursorRect.origin.y.isFinite
+                    && cursorRect.size.width.isFinite && cursorRect.size.height.isFinite)
+            ? cursorRect.standardized
+            : NSRect(x: 0, y: 0, width: 1, height: 18)
+        let cursor = NSPoint(x: rect.midX, y: rect.midY)
+        let containing = screenFrames.first(where: { $0.contains(cursor) })
+        let overlapping = screenFrames
+            .map { ($0, area($0.intersection(rect))) }
+            .filter { $0.1 > 0 }
+            .max(by: { $0.1 < $1.1 })?.0
+        let screen = containing
+            ?? overlapping
+            ?? screenFrames.first
             ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
 
-        var x = cursorRect.midX - panelSize.width / 2
-        var y = cursorRect.minY - gap - panelSize.height
+        var x = rect.midX - panelSize.width / 2
+        var y = rect.minY - gap - panelSize.height
         let minX = screen.minX + margin
         let maxX = screen.maxX - panelSize.width - margin
         if maxX >= minX {
@@ -57,7 +67,7 @@ enum PanelLayout {
         }
         // If below the cursor does not fit, flip above.
         if y < screen.minY + margin {
-            y = cursorRect.maxY + gap
+            y = rect.maxY + gap
         }
         let minY = screen.minY + margin
         let maxY = screen.maxY - panelSize.height - margin

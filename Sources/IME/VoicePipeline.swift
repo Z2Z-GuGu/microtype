@@ -161,6 +161,13 @@ final class VoicePipeline {
         manualRetryUsed = false
 
         let cursor = deps.clientProvider()?.cursorRect()
+        Log.shared.event(.debug, .ime, "caret_rect", fields: [
+            ("found", cursor == nil ? "0" : "1"),
+            ("x", cursor.map { String(format: "%.0f", $0.origin.x) } ?? ""),
+            ("y", cursor.map { String(format: "%.0f", $0.origin.y) } ?? ""),
+            ("w", cursor.map { String(format: "%.0f", $0.size.width) } ?? ""),
+            ("h", cursor.map { String(format: "%.0f", $0.size.height) } ?? ""),
+        ])
         deps.panel.showRecording(level: 0, duration: 0, at: cursor)
 
         do {

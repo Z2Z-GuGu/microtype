@@ -13,7 +13,9 @@ protocol PanelPresenting: AnyObject {
 
 extension PreviewPanel: PanelPresenting {
     func showRecording(level: Float, duration: Double, at cursorRect: NSRect?) {
-        let rect = cursorRect ?? self.cursorRect
+        let existing = self.cursorRect
+        let rect = cursorRect
+            ?? ((existing.width > 0 || existing.height > 0) ? existing : CaretGeometry.mouseFallback())
         show(mode: .recording(level: level, duration: duration, partial: ""), at: rect)
     }
 

@@ -72,6 +72,21 @@ enum PanelLayoutTests {
                 expectEqual(panel.mode, .hidden)
                 expect(!panel.isVisible, "panel should be hidden")
             },
+            TestCase("CaretGeometry.normalizesReversedRectsAndRejectsGarbage") {
+                let reversed = NSRect(x: 100, y: 200, width: -4, height: -20)
+                expectEqual(CaretGeometry.normalized(reversed, screenFrames: [screen1]), NSRect(x: 96, y: 180, width: 4, height: 20))
+                let insertion = NSRect(x: 300, y: 400, width: 0, height: 18)
+                expectEqual(CaretGeometry.normalized(insertion, screenFrames: [screen1]), insertion)
+                expectNil(CaretGeometry.normalized(.zero, screenFrames: [screen1]))
+                expectNil(CaretGeometry.normalized(NSRect(x: 5000, y: 5000, width: 1, height: 18), screenFrames: [screen1]))
+                expectNil(CaretGeometry.normalized(NSRect(x: CGFloat.nan, y: 10, width: 1, height: 18), screenFrames: [screen1]))
+            },
+            TestCase("PanelLayout.offscreenCursorFallsBackToPrimaryScreen") {
+                let offscreen = NSRect(x: 5000, y: 5000, width: 1, height: 18)
+                let p = PanelLayout.origin(cursorRect: offscreen, panelSize: size, screenFrames: [screen1, screen2])
+                expect(p.x >= screen1.minX + 8 && p.x + size.width <= screen1.maxX - 8, "must clamp on primary screen: \(p)")
+                expect(p.y >= screen1.minY + 8 && p.y + size.height <= screen1.maxY - 8, "must clamp on primary screen: \(p)")
+            },
             TestCase("PanelMode.heightsAndEquality") {
                 expectEqual(PreviewMode.recording(level: 0.1, duration: 2, partial: "").panelHeight, 84)
                 expectEqual(PreviewMode.error(message: "x", canRetry: true, timings: PanelTimings()).panelHeight, 88)
