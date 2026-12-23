@@ -17,3 +17,6 @@ xcuserdata/
 # Logs / temp
 *.log
 tmp/
+
+# WorkBuddy local workspace data
+.workbuddy/
