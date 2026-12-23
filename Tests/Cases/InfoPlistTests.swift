@@ -25,7 +25,10 @@ enum InfoPlistTests {
                 )
                 let repertoire = plist["tsInputMethodCharacterRepertoireKey"] as? [String] ?? []
                 expect(repertoire.contains("Hans"), "Chinese input must be discoverable under Simplified Chinese")
-                expect(repertoire.contains("Latn"))
+                expect(
+                    !repertoire.contains("Latn"),
+                    "a Latn repertoire entry makes macOS treat the IME as Latin-capable and disables Caps Lock switch to ABC"
+                )
             },
 
             TestCase("InfoPlist.componentInputModeDictRegistersVisibleMode") {

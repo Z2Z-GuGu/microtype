@@ -27,7 +27,7 @@
   - [ ] 润色页：填写 `base_url` / `model` / `api_key`，点"测试"输出首 token / 总耗时 / 输入 / 输出。
   - [ ] 调试页：两行权限状态均为"已授权"（或明确显示"已降级"）；未授权输入监控时触发键自动变为 F5 两段式，本次验收需重新授权后再测。
   - [ ] 授权输入监控：点「请求输入监控」，在自动打开的系统设置「隐私与安全性 → 输入监控」中打开 Microtype（列表没有就点 `+` 添加 `~/Library/Input Methods/Microtype.app`）；切回设置窗口后状态应自动变为"已授权"。若不再弹窗，先执行 `tccutil reset ListenEvent com.microtype.inputmethod.microtype`。
-  - [ ] Caps Lock 切换：安装新版本后已注销重登，在任意输入框短按 Caps Lock 可切到 ABC、再按回 Microtype；长按仍锁定大写。
+  - [ ] Caps Lock 切换：系统设置 → 键盘 → 输入法 → 编辑 已勾选"使用大写锁定键切换 ABC 输入法"；安装包含 `TICapsLockLanguageSwitchCapable` 且字符集不含 `Latn` 的新版本并注销重登后，在任意输入框短按 Caps Lock 可切到 ABC、再按回 Microtype；长按仍锁定大写。
 - [ ] 命令行复核：`scripts/selftest.sh`、`scripts/selftest.sh asr`、`scripts/selftest.sh llm` 均 OK（非 SKIP）。
 
 ## 3. 基础行为检查（每个测一次，打勾）

@@ -47,7 +47,13 @@ scripts/package.sh                 # 生成 build/Microtype.dmg
   - 若之前误点过拒绝、不再弹窗：终端执行 `tccutil reset ListenEvent com.microtype.inputmethod.microtype`，再切回 Microtype（或重开设置）点「请求输入监控」。
   - 授权后回到设置窗口，调试页会在应用重新激活时自动刷新为"已授权"并立即恢复长按检测；若仍显示未授权，退出并重新切换一次 Microtype 输入源。
   - 开发期 ad-hoc 重编译会改变签名，系统可能要求重新授权。
-- 切到 Microtype 后按 Caps Lock 不能切回 ABC：确认 系统设置 → 键盘 → 输入法 → 编辑 中已勾选"使用大写锁定键切换 ABC 输入法"；安装包含 `TICapsLockLanguageSwitchCapable` 的新版本后需要**注销重登一次**（让系统输入法守护进程重建映射），之后短按 Caps Lock 切到 ABC、长按锁定大写。
+- 切到 Microtype 后按 Caps Lock 不能切回 ABC：
+  - 需要同时满足两个条件：① `Info.plist` 声明 `TICapsLockLanguageSwitchCapable` 且字符集不含 `Latn`（当前版本已满足）；② 系统设置 → 键盘 → 输入法 → 编辑 中勾选"使用大写锁定键切换 ABC 输入法"。该开关对应 `com.apple.HIToolbox` 的 `AppleGlobalTextInputProperties.TextInputGlobalPropertyCapsLockKeyToSwitchInputSource = 1`，可用下面命令开启：
+    ```bash
+    defaults write com.apple.HIToolbox AppleGlobalTextInputProperties -dict-add TextInputGlobalPropertyCapsLockKeyToSwitchInputSource -bool true
+    killall TextInputMenuAgent
+    ```
+  - 安装新版本或修改开关后，注销重登一次（让系统输入法守护进程重建映射），之后短按 Caps Lock 切到 ABC、长按锁定大写。
 - 弹出"没有麦克风权限"且面板关不掉：说明当前不是以输入法身份激活却触发了录音（旧版本全局监听导致）。在输入法下拉列表里选「退出 Microtype」，或终端 `killall Microtype`；重新安装当前版本后，只有切到 Microtype 输入源时才会监听按键，按 `Esc` 或切走输入源即可关闭面板。麦克风权限在设置 → 调试页点「请求麦克风」授权。
 - 识别失败：按 `v` 打开设置 → 调试页查看事件；必要时打开 `debug.toml` 的 `dump_http`，日志位于 `~/Library/Logs/Microtype`。
 - 密码输入框（安全输入）中不会录音，面板会提示。
