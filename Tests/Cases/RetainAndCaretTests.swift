@@ -188,6 +188,22 @@ enum RetainAndCaretTests {
                 expectEqual(h.audio.cancelCount, 1)
             },
 
+            TestCase("Caret.usableRepairsZeroHeightInsertionRects") {
+                let screens = [NSRect(x: 0, y: 0, width: 1512, height: 982)]
+                let zeroHeight = ClientBridge.usable(NSRect(x: 300, y: 400, width: 0, height: 0), screenFrames: screens)
+                expectEqual(zeroHeight, NSRect(x: 300, y: 400, width: 1, height: 18))
+                expectNil(ClientBridge.usable(.zero, screenFrames: screens), "a zero rect is not a caret")
+                let normal = ClientBridge.usable(NSRect(x: 300, y: 400, width: 0, height: 18), screenFrames: screens)
+                expectEqual(normal, NSRect(x: 300, y: 400, width: 0, height: 18))
+                // Some IMK clients return denormal garbage from firstRect while answering the
+                // line-height query correctly; it must not be mistaken for a caret at x≈0.
+                let garbage = NSRect(x: 1.6080749353408704e-314, y: 300.5,
+                                     width: 1.6080749353408704e-314, height: -1)
+                expectNil(ClientBridge.usable(garbage, screenFrames: screens), "denormal firstRect reply is garbage")
+                let lineHeight = NSRect(x: 466, y: 413, width: 1, height: 21)
+                expectEqual(ClientBridge.usable(lineHeight, screenFrames: screens), lineHeight)
+            },
+
             TestCase("Caret.candidateIndicesAndAXConversion") {
                 expectEqual(ClientBridge.candidateIndices(selected: NSRange(location: 42, length: 0)), [42])
                 expectEqual(ClientBridge.candidateIndices(selected: NSRange(location: 10, length: 4)), [14, 10])
