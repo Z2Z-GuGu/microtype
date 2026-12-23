@@ -19,7 +19,7 @@ scripts/install-dev.sh    # 拷贝到 ~/Library/Input Methods/
 - 录音期间的实时润色按"合并发送"工作：同一时间只允许一个 LLM 请求在飞行中，连续说话的内容会被合并，最多每 2 秒发一次（且至少新增 3 个有效字符）；每次请求都把**当前全部未提交的原始转写**一起送给 LLM，返回后整段更新之前的绿色优化内容，ASR 修改前文时旧高亮自动失效并在下一次请求中修正。
 - 录音中按 `Space`：有已优化的绿色前缀就先只把该前缀插入文本框并继续录音；若 LLM 尚未完成或失败，则把当前全部原文整段插入并结束本次录音。
 - 松开后：面板继续保留头部行与文本，润色完成后显示绿色宽底线，不显示"润色中"等中间状态；按 `Space` 提交润色文本、`Enter` 提交原文、`Esc` 取消。只要小窗还显示着，再次按下 Shift 就会复用这个小窗开始新的录音（松开 Shift 即停止录音）；上一次未提交的文本不会消失，旧润色结果作为无底色前缀保留，新说的内容追加在其后，实时/最终润色只处理新增部分并拼回前缀（识别或润色失败后再次按 Shift 同样保留已有文本与已出现的预览）。
-- 面板定位：每次显示都取当前焦点文本框的光标位置，按 InputMethodKit `firstRect` → `attributes(forCharacterIndex:)` → 应用自带文本客户端 → Accessibility（AX 焦点元素选区/范围矩形）→ 鼠标位置依次回退；切换输入源或焦点窗口时刷新当前客户端，避免沿用旧窗口坐标。
+- 面板定位与全屏：每次显示都取当前焦点文本框的光标位置，按 InputMethodKit `firstRect` → `attributes(forCharacterIndex:)` → 应用自带文本客户端 → Accessibility（AX 焦点元素选区/范围矩形）→ 鼠标位置依次回退；切换输入源或焦点窗口时刷新当前客户端，避免沿用旧窗口坐标。全屏 App 中面板以 `screenSaver` 层级 + `canJoinAllSpaces / canJoinAllApplications / fullScreenAuxiliary / stationary` 显示，不抢占焦点也不会退出全屏。
 
 退出或再次打开设置：切到 Microtype 输入源，点菜单栏输入法下拉列表中的「Microtype 设置…」或「退出 Microtype」；也可在终端执行 `killall Microtype`。
 

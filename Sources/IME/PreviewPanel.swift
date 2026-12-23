@@ -32,8 +32,18 @@ final class PreviewPanel: NSPanel {
             defer: true
         )
         isFloatingPanel = true
-        level = .floating
-        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        // macOS 26 keeps full-screen app content above `.floating`/`.statusBar` windows. A
+        // non-activating panel at screen-saver level with `.canJoinAllSpaces`,
+        // `.canJoinAllApplications` and `.fullScreenAuxiliary` stays visible over another app's
+        // full-screen Space without forcing that app out of full screen.
+        level = .screenSaver
+        collectionBehavior = [
+            .canJoinAllSpaces,
+            .canJoinAllApplications,
+            .fullScreenAuxiliary,
+            .stationary,
+            .ignoresCycle,
+        ]
         hidesOnDeactivate = false
         isOpaque = false
         backgroundColor = .clear
@@ -89,7 +99,7 @@ final class PreviewPanel: NSPanel {
             canvas.frame = NSRect(origin: .zero, size: size)
         }
         canvas.mode = newMode
-        if !isVisible {
+        if !isVisible || force {
             orderFrontRegardless()
         }
         if oldMode == .hidden {
