@@ -136,4 +136,25 @@ enum AudioDevices {
         guard !uid.isEmpty else { return defaultInputDeviceID() }
         return allDeviceIDs().first { deviceUID($0) == uid }
     }
+
+    static func nominalSampleRate(_ id: AudioDeviceID) -> Double? {
+        let rate = CoreAudioProperty.get(
+            id,
+            CoreAudioProperty.address(kAudioDevicePropertyNominalSampleRate),
+            initial: Float64(0)
+        )
+        guard let rate, rate > 0 else { return nil }
+        return rate
+    }
+
+    static func inputChannelCount(_ id: AudioDeviceID) -> Int {
+        var addr = CoreAudioProperty.address(kAudioDevicePropertyStreamConfiguration, scope: kAudioDevicePropertyScopeInput)
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(id, &addr, 0, nil, &size) == noErr, size > 0 else { return 0 }
+        let raw = UnsafeMutableRawPointer.allocate(byteCount: Int(size), alignment: MemoryLayout<AudioBufferList>.alignment)
+        defer { raw.deallocate() }
+        guard AudioObjectGetPropertyData(id, &addr, 0, nil, &size, raw) == noErr else { return 0 }
+        let list = UnsafeMutableAudioBufferListPointer(raw.assumingMemoryBound(to: AudioBufferList.self))
+        return list.reduce(0) { $0 + Int($1.mNumberChannels) }
+    }
 }

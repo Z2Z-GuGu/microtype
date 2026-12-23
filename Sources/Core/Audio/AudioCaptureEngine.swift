@@ -89,26 +89,109 @@ final class AudioTapState: @unchecked Sendable {
     }
 }
 
-/// One running capture: the AVAudioEngine and its tap state. Torn down on the audio queue.
-private final class AudioSession: @unchecked Sendable {
-    let engine: AVAudioEngine
-    let state: AudioTapState
-    let tapInstalled: Bool
+/// Pulls input buffers from a HAL output unit that has only its input bus enabled.
+/// `AudioUnitRender` is called from the realtime callback into preallocated storage, then the
+/// mono mix is handed to `AudioTapState` just like the old AVAudioEngine tap did.
+private final class HALInputRenderer: @unchecked Sendable {
+    private let unit: AudioUnit
+    private let state: AudioTapState
+    private let channelCount: Int
+    private let maxFrames: Int
+    private let storage: UnsafeMutablePointer<Float>
+    private let ablRaw: UnsafeMutableRawPointer
+    private let abl: UnsafeMutableAudioBufferListPointer
 
-    init(engine: AVAudioEngine, state: AudioTapState, tapInstalled: Bool) {
-        self.engine = engine
+    init(unit: AudioUnit, state: AudioTapState, channelCount: Int, maxFrames: Int) {
+        self.unit = unit
         self.state = state
-        self.tapInstalled = tapInstalled
+        self.channelCount = channelCount
+        self.maxFrames = maxFrames
+        let total = channelCount * maxFrames
+        let storage = UnsafeMutablePointer<Float>.allocate(capacity: total)
+        storage.initialize(repeating: 0, count: total)
+        self.storage = storage
+        let byteCount = AudioBufferList.sizeInBytes(maximumBuffers: channelCount)
+        let raw = UnsafeMutableRawPointer.allocate(byteCount: byteCount, alignment: MemoryLayout<AudioBufferList>.alignment)
+        raw.initializeMemory(as: UInt8.self, repeating: 0, count: byteCount)
+        self.ablRaw = raw
+        let list = UnsafeMutableAudioBufferListPointer(raw.assumingMemoryBound(to: AudioBufferList.self))
+        list.unsafeMutablePointer.pointee.mNumberBuffers = UInt32(channelCount)
+        self.abl = list
+    }
+
+    deinit {
+        storage.deinitialize(count: channelCount * maxFrames)
+        storage.deallocate()
+        ablRaw.deallocate()
+    }
+
+    func render(
+        actionFlags: UnsafeMutablePointer<AudioUnitRenderActionFlags>,
+        timestamp: UnsafePointer<AudioTimeStamp>,
+        frames: UInt32
+    ) -> OSStatus {
+        let count = Int(frames)
+        guard count > 0, count <= maxFrames else { return noErr }
+        let byteSize = UInt32(count * MemoryLayout<Float>.size)
+        for channel in 0..<channelCount {
+            abl[channel] = AudioBuffer(
+                mNumberChannels: 1,
+                mDataByteSize: byteSize,
+                mData: storage + channel * maxFrames
+            )
+        }
+        let status = AudioUnitRender(unit, actionFlags, timestamp, 1, frames, abl.unsafeMutablePointer)
+        guard status == noErr else { return status }
+        if channelCount == 1 {
+            state.handle(samples: Array(UnsafeBufferPointer(start: storage, count: count)))
+        } else {
+            var mono = [Float](repeating: 0, count: count)
+            let scale = 1 / Float(channelCount)
+            for channel in 0..<channelCount {
+                let source = UnsafeBufferPointer(start: storage + channel * maxFrames, count: count)
+                for index in 0..<count {
+                    mono[index] += source[index] * scale
+                }
+            }
+            state.handle(samples: mono)
+        }
+        return noErr
+    }
+}
+
+/// C callback for `kAudioOutputUnitProperty_SetInputCallback`. Must be a top-level function so it has
+/// no actor isolation or captured context.
+private func halInputCallback(
+    inRefCon: UnsafeMutableRawPointer,
+    ioActionFlags: UnsafeMutablePointer<AudioUnitRenderActionFlags>,
+    inTimeStamp: UnsafePointer<AudioTimeStamp>,
+    inBusNumber: UInt32,
+    inNumberFrames: UInt32,
+    ioData: UnsafeMutablePointer<AudioBufferList>?
+) -> OSStatus {
+    let renderer = Unmanaged<HALInputRenderer>.fromOpaque(inRefCon).takeUnretainedValue()
+    return renderer.render(actionFlags: ioActionFlags, timestamp: inTimeStamp, frames: inNumberFrames)
+}
+
+/// One running capture: the HAL input unit and its renderer. Torn down on its own capture queue.
+private final class AudioSession: @unchecked Sendable {
+    let unit: AudioUnit
+    let state: AudioTapState
+    let renderer: HALInputRenderer
+    let queue: DispatchQueue
+
+    init(unit: AudioUnit, state: AudioTapState, renderer: HALInputRenderer, queue: DispatchQueue) {
+        self.unit = unit
+        self.state = state
+        self.renderer = renderer
+        self.queue = queue
     }
 
     func teardown() {
-        if tapInstalled {
-            engine.inputNode.removeTap(onBus: 0)
-        }
-        // Checking isRunning avoids exceptions when the engine failed before starting.
-        if engine.isRunning {
-            engine.stop()
-        }
+        AudioOutputUnitStop(unit)
+        AudioUnitUninitialize(unit)
+        AudioComponentInstanceDispose(unit)
+        _ = renderer
     }
 }
 
@@ -144,6 +227,16 @@ private final class AudioCaptureRegistry: @unchecked Sendable {
         return true
     }
 
+    /// Invalidates a setup that has not produced a session yet. Returns true when this call
+    /// actually killed that generation (used by the setup watchdog).
+    func invalidatePending(_ gen: UInt64) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard generation == gen, session == nil else { return false }
+        generation &+= 1
+        return true
+    }
+
     /// Invalidates pending setup and returns the live session (if any).
     func takeAndInvalidate() -> AudioSession? {
         lock.lock()
@@ -161,16 +254,26 @@ private final class AudioCaptureRegistry: @unchecked Sendable {
     }
 }
 
-/// AVAudioEngine capture: hardware input → mono → 16 kHz → PCM16 in memory (never written to disk).
+/// HAL input capture: hardware input → mono → 16 kHz → PCM16 in memory (never written to disk).
 ///
-/// Every CoreAudio call (permission check, device lookup/override, engine creation, tap install,
-/// engine start/stop/removeTap) runs on a dedicated serial queue. The input method's main thread
-/// only flips a generation counter and takes a PCM snapshot, so a wedged HAL/Bluetooth device can
-/// never freeze the IME event stream or block input-source switching.
+/// Uses a bare `kAudioUnitSubType_HALOutput` unit with the output bus disabled instead of
+/// AVAudioEngine. AVAudioEngine builds a default aggregate device (input+output) and races with
+/// an explicit `kAudioOutputUnitProperty_CurrentDevice` override on Bluetooth headsets; that race
+/// can leave the unit unusable (`Error setting device on iounit` / `nope` = 1852797029) and even
+/// wedge `engine.start()` forever, which previously left every later recording with zero audio.
+///
+/// Every CoreAudio call (permission check, device lookup, unit creation, property setup,
+/// initialize/start/stop/dispose) runs on a dedicated serial queue. The input method's main
+/// thread only flips a generation counter and takes a PCM snapshot.
 @MainActor
 final class AudioCaptureEngine: AudioCapturing {
     private let registry: AudioCaptureRegistry
-    private let queue: DispatchQueue
+    private var queue: DispatchQueue
+    private var setupTimeoutTask: Task<Void, Never>?
+
+    /// If a device/HAL call still hangs, the capture queue is abandoned and replaced after this
+    /// delay so the next recording is not permanently blocked.
+    private static let setupTimeoutSeconds: Double = 4.0
 
     init() {
         self.registry = AudioCaptureRegistry()
@@ -187,11 +290,24 @@ final class AudioCaptureEngine: AudioCapturing {
         let queue = self.queue
         let (generation, previous) = registry.begin()
         if let previous {
-            queue.async { previous.teardown() }
+            previous.queue.async { previous.teardown() }
+        }
+        setupTimeoutTask?.cancel()
+        setupTimeoutTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(Self.setupTimeoutSeconds * 1_000_000_000))
+            guard !Task.isCancelled, let self else { return }
+            guard registry.invalidatePending(generation) else { return }
+            Log.shared.event(.warn, .audio, "audio_setup_timeout", fields: [
+                ("generation", String(generation)),
+            ])
+            // The old serial queue is stuck inside a CoreAudio call and can never run again.
+            self.queue = DispatchQueue(label: "com.microtype.audio.capture", qos: .userInitiated)
+            onStartFailed(.engineStartFailed("音频设备响应超时"))
         }
         queue.async {
             Self.setupOnQueue(
                 registry: registry,
+                queue: queue,
                 generation: generation,
                 config: config,
                 onLevel: onLevel,
@@ -203,6 +319,7 @@ final class AudioCaptureEngine: AudioCapturing {
 
     private nonisolated static func setupOnQueue(
         registry: AudioCaptureRegistry,
+        queue: DispatchQueue,
         generation: UInt64,
         config: GeneralConfig,
         onLevel: @escaping @MainActor @Sendable (Float) -> Void,
@@ -227,48 +344,163 @@ final class AudioCaptureEngine: AudioCapturing {
         }
         guard current() else { return }
 
-        var overrideID: AudioDeviceID?
+        let deviceID: AudioDeviceID
         if !config.inputDevice.isEmpty {
-            guard let deviceID = AudioDevices.inputDeviceID(uid: config.inputDevice) else {
+            guard let id = AudioDevices.inputDeviceID(uid: config.inputDevice) else {
                 fail(.deviceUnavailable)
                 return
             }
-            overrideID = deviceID
+            deviceID = id
+        } else {
+            guard let id = AudioDevices.defaultInputDeviceID() else {
+                fail(.noInputDevice)
+                return
+            }
+            deviceID = id
         }
         guard current() else { return }
 
-        let engine = AVAudioEngine()
-        let inputNode = engine.inputNode
-        if let overrideID {
-            guard let audioUnit = inputNode.audioUnit else {
-                fail(.deviceUnavailable)
-                return
-            }
-            var deviceID = overrideID
-            let status = AudioUnitSetProperty(
-                audioUnit,
-                kAudioOutputUnitProperty_CurrentDevice,
-                kAudioUnitScope_Global,
-                0,
-                &deviceID,
-                UInt32(MemoryLayout<AudioDeviceID>.size)
-            )
-            guard status == noErr else {
-                fail(.deviceUnavailable)
-                return
-            }
-        }
-        let format = inputNode.outputFormat(forBus: 0)
-        guard format.sampleRate > 0, format.channelCount > 0 else {
-            fail(.noInputDevice)
+        var description = AudioComponentDescription(
+            componentType: kAudioUnitType_Output,
+            componentSubType: kAudioUnitSubType_HALOutput,
+            componentManufacturer: kAudioUnitManufacturer_Apple,
+            componentFlags: 0,
+            componentFlagsMask: 0
+        )
+        guard let component = AudioComponentFindNext(nil, &description) else {
+            fail(.engineStartFailed("找不到 HAL 输入单元"))
             return
         }
+        var unitRef: AudioUnit?
+        let createStatus = AudioComponentInstanceNew(component, &unitRef)
+        guard createStatus == noErr, let unit = unitRef else {
+            fail(.engineStartFailed("创建输入单元失败 (\(createStatus))"))
+            return
+        }
+
+        var initialized = false
+        func disposeUnit() {
+            if initialized {
+                AudioUnitUninitialize(unit)
+                initialized = false
+            }
+            AudioComponentInstanceDispose(unit)
+        }
+        func abort(_ error: AudioCaptureError) {
+            disposeUnit()
+            fail(error)
+        }
+
+        // Input bus 1 is enabled, output bus 0 disabled: the unit never opens an output path and
+        // therefore never creates AVAudioEngine's default input+output aggregate device.
+        var enableInput: UInt32 = 1
+        var disableOutput: UInt32 = 0
+        var st = AudioUnitSetProperty(
+            unit,
+            kAudioOutputUnitProperty_EnableIO,
+            kAudioUnitScope_Input,
+            1,
+            &enableInput,
+            UInt32(MemoryLayout<UInt32>.size)
+        )
+        guard st == noErr else {
+            abort(.engineStartFailed("启用输入总线失败 (\(st))"))
+            return
+        }
+        st = AudioUnitSetProperty(
+            unit,
+            kAudioOutputUnitProperty_EnableIO,
+            kAudioUnitScope_Output,
+            0,
+            &disableOutput,
+            UInt32(MemoryLayout<UInt32>.size)
+        )
+        guard st == noErr else {
+            abort(.engineStartFailed("关闭输出总线失败 (\(st))"))
+            return
+        }
+        var device = deviceID
+        st = AudioUnitSetProperty(
+            unit,
+            kAudioOutputUnitProperty_CurrentDevice,
+            kAudioUnitScope_Global,
+            0,
+            &device,
+            UInt32(MemoryLayout<AudioDeviceID>.size)
+        )
+        guard st == noErr else {
+            abort(.deviceUnavailable)
+            return
+        }
+        guard current() else {
+            disposeUnit()
+            return
+        }
+
+        var hardwareFormat = AudioStreamBasicDescription()
+        var formatSize = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
+        let formatStatus = AudioUnitGetProperty(
+            unit,
+            kAudioUnitProperty_StreamFormat,
+            kAudioUnitScope_Output,
+            1,
+            &hardwareFormat,
+            &formatSize
+        )
+        var sampleRate = formatStatus == noErr ? hardwareFormat.mSampleRate : 0
+        var channelCount = formatStatus == noErr ? Int(hardwareFormat.mChannelsPerFrame) : 0
+        if sampleRate <= 0 || !sampleRate.isFinite {
+            sampleRate = AudioDevices.nominalSampleRate(deviceID) ?? 0
+        }
+        if channelCount <= 0 {
+            channelCount = AudioDevices.inputChannelCount(deviceID)
+        }
+        guard sampleRate > 0, channelCount > 0 else {
+            abort(.noInputDevice)
+            return
+        }
+        channelCount = min(channelCount, 16)
+
+        var clientFormat = AudioStreamBasicDescription(
+            mSampleRate: sampleRate,
+            mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked | kAudioFormatFlagIsNonInterleaved,
+            mBytesPerPacket: UInt32(MemoryLayout<Float>.size),
+            mFramesPerPacket: 1,
+            mBytesPerFrame: UInt32(MemoryLayout<Float>.size),
+            mChannelsPerFrame: UInt32(channelCount),
+            mBitsPerChannel: 32,
+            mReserved: 0
+        )
+        st = AudioUnitSetProperty(
+            unit,
+            kAudioUnitProperty_StreamFormat,
+            kAudioUnitScope_Output,
+            1,
+            &clientFormat,
+            UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
+        )
+        guard st == noErr else {
+            abort(.engineStartFailed("设置输入格式失败 (\(st))"))
+            return
+        }
+
+        let maxFrames = 4096
+        var maxFramesValue = UInt32(maxFrames)
+        _ = AudioUnitSetProperty(
+            unit,
+            kAudioUnitProperty_MaximumFramesPerSlice,
+            kAudioUnitScope_Global,
+            0,
+            &maxFramesValue,
+            UInt32(MemoryLayout<UInt32>.size)
+        )
 
         // 60 s * 16 kHz * 2 bytes = 1.92 MB; hard cap is 24 MB (about 12.5 minutes of audio).
         let maxDurationBytes = Int(config.maxDurationS) * Int(RecordingBuffer.targetSampleRate) * 2
         let maxBytes = max(0, min(RecordingBuffer.defaultMaxBytes, maxDurationBytes))
         let state = AudioTapState(
-            inputRate: format.sampleRate,
+            inputRate: sampleRate,
             maxBytes: maxBytes,
             onLevel: onLevel,
             onLimitReached: onLimitReached
@@ -280,36 +512,60 @@ final class AudioCaptureEngine: AudioCapturing {
             ])
         }
 
-        let channelCount = max(1, Int(format.channelCount))
-        inputNode.installTap(
-            onBus: 0,
-            bufferSize: 1024,
-            format: format,
-            block: Self.makeTapBlock(state: state, channelCount: channelCount)
+        let renderer = HALInputRenderer(
+            unit: unit,
+            state: state,
+            channelCount: channelCount,
+            maxFrames: maxFrames
         )
-        let session = AudioSession(engine: engine, state: state, tapInstalled: true)
+        var callback = AURenderCallbackStruct(
+            inputProc: halInputCallback,
+            inputProcRefCon: Unmanaged.passUnretained(renderer).toOpaque()
+        )
+        st = AudioUnitSetProperty(
+            unit,
+            kAudioOutputUnitProperty_SetInputCallback,
+            kAudioUnitScope_Global,
+            0,
+            &callback,
+            UInt32(MemoryLayout<AURenderCallbackStruct>.size)
+        )
+        guard st == noErr else {
+            abort(.engineStartFailed("安装输入回调失败 (\(st))"))
+            return
+        }
         guard current() else {
-            session.teardown()
+            disposeUnit()
             return
         }
-        engine.prepare()
-        do {
-            try engine.start()
-        } catch {
-            session.teardown()
-            fail(.engineStartFailed(error.localizedDescription))
+
+        st = AudioUnitInitialize(unit)
+        guard st == noErr else {
+            abort(.engineStartFailed("初始化输入单元失败 (\(st))"))
             return
         }
-        if !registry.install(session, ifGeneration: generation) {
-            // Cancelled or replaced while the engine was starting.
+        initialized = true
+        st = AudioOutputUnitStart(unit)
+        guard st == noErr else {
+            abort(.engineStartFailed("启动输入单元失败 (\(st))"))
+            return
+        }
+
+        let session = AudioSession(unit: unit, state: state, renderer: renderer, queue: queue)
+        if registry.install(session, ifGeneration: generation) {
+            Log.shared.event(.info, .audio, "audio_capture_started", fields: [
+                ("device", String(deviceID)),
+                ("rate", String(format: "%.0f", sampleRate)),
+                ("ch", String(channelCount)),
+            ])
+        } else {
+            // Cancelled, replaced or timed out while the unit was starting.
             session.teardown()
         }
     }
 
-    /// Builds the AVAudioEngine tap block in a nonisolated context. A closure written directly
-    /// inside this `@MainActor` class inherits main-actor isolation under Swift 6, and the
-    /// runtime executor assertion then traps on the CoreAudio render thread
-    /// (`_dispatch_assert_queue_fail` / SIGTRAP) the moment the first buffer arrives.
+    /// Builds a tap-style block in a nonisolated context. Kept for the pure buffer-processing
+    /// tests; the live capture path uses `HALInputRenderer`.
     nonisolated static func makeTapBlock(
         state: AudioTapState?,
         channelCount: Int
@@ -337,21 +593,23 @@ final class AudioCaptureEngine: AudioCapturing {
     }
 
     func stop() -> AudioRecordingResult {
+        setupTimeoutTask?.cancel()
+        setupTimeoutTask = nil
         guard let session = registry.takeAndInvalidate() else {
             return AudioRecordingResult(pcm: [], sampleRate: RecordingBuffer.targetSampleRate, durationMs: 0, bytes: 0)
         }
         let pcm = session.state.buffer.snapshot()
-        let queue = self.queue
-        queue.async { session.teardown() }
+        session.queue.async { session.teardown() }
         let durationMs = Double(pcm.count) / RecordingBuffer.targetSampleRate * 1000.0
         return AudioRecordingResult(pcm: pcm, sampleRate: RecordingBuffer.targetSampleRate, durationMs: durationMs, bytes: pcm.count * 2)
     }
 
     func cancel() {
+        setupTimeoutTask?.cancel()
+        setupTimeoutTask = nil
         guard let session = registry.takeAndInvalidate() else { return }
         session.state.buffer.reset()
-        let queue = self.queue
-        queue.async { session.teardown() }
+        session.queue.async { session.teardown() }
     }
 
     func snapshotPCM() -> [Int16] {

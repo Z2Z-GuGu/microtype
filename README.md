@@ -64,7 +64,7 @@ scripts/package.sh                 # 生成 build/Microtype.dmg
   - 安装新版本或修改开关后，注销重登一次（让系统输入法守护进程重建映射），之后短按 Caps Lock 切到 ABC、长按锁定大写。
 - 弹出"没有麦克风权限"且面板关不掉：说明当前不是以输入法身份激活却触发了录音（旧版本全局监听导致）。在输入法下拉列表里选「退出 Microtype」，或终端 `killall Microtype`；重新安装当前版本后，只有切到 Microtype 输入源时才会监听按键，按 `Esc` 或切走输入源即可关闭面板。麦克风权限在设置 → 调试页点「请求麦克风」授权。
 - 没说话也会出现"没有没有没有没有"之类的文字：这是 Whisper 类 ASR 对静音音频的幻觉，不是内置测试音频。当前版本在本地按能量门限（`silence_db`）过滤静音：录音期间和松手后都不会把纯静音发给 ASR，只提示"没有识别到语音"。
-- 输入法卡死或切换输入法迟缓：录音相关的 CoreAudio/HAL 工作（引擎创建、设备枚举、tap 安装/移除、启动停止）、音量闪避读写、WAV 组装与静音检测已全部移到专用后台串行队列，主线程只接收事件与 UI 更新；面板仅在内容/位置实际变化时重绘，电平按 8 段量化。事件 tap 被系统因超时禁用时会自动重新启用。若仍复现，执行 `sample Microtype 3 -file /tmp/mt.sample.txt` 并保留 `log show --last 2m --predicate 'subsystem == "com.microtype.ime"'` 输出。
+- 输入法卡死、切换输入法迟缓或之后录音一直拿不到声音：录音相关的 CoreAudio/HAL 工作（输入单元创建、设备枚举、属性设置、启动停止/销毁）、音量闪避读写、WAV 组装与静音检测已全部移到专用后台串行队列，主线程只接收事件与 UI 更新；采集直接使用只开启输入总线的 HAL 输入单元（不走 AVAudioEngine 的默认输入+输出聚合设备），避开蓝牙耳机上的设备切换竞态；若某次设备调用超过 4 秒仍无响应，会放弃该队列并自动换新队列，不会继续堵死后续录音（日志 `audio_capture_started` 记录实际使用的设备/采样率/声道，`audio_setup_timeout` 表示超时）。面板仅在内容/位置实际变化时重绘，电平按 8 段量化。事件 tap 被系统因超时禁用时会自动重新启用。若仍复现，执行 `sample Microtype 3 -file /tmp/mt.sample.txt` 并保留 `log show --last 2m --predicate 'subsystem == "com.microtype.ime"'` 输出。
 - 面板位置离光标较远：日志会记录 `caret_rect` 与 `caret_source`（`imk_firstRect` / `imk_attributes` / `textclient` / `accessibility` / `mouse_fallback`）。若为 `mouse_fallback` 或位置有偏差，请把对应 `caret_source` 日志与 App 名称一起反馈。
 - 识别失败：按 `v` 打开设置 → 调试页查看事件；必要时打开 `debug.toml` 的 `dump_http`，日志位于 `~/Library/Logs/Microtype`。
 - 密码输入框（安全输入）中不会录音，面板会提示。
