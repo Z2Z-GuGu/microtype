@@ -4,14 +4,17 @@ import InputMethodKit
 @objc(MicrotypeInputController)
 final class MicrotypeInputController: IMKInputController {
     override func handle(_ event: NSEvent, client sender: Any!) -> Bool {
-        guard event.type == .keyDown || event.type == .keyUp else { return false }
         nonisolated(unsafe) let unsafeEvent = event
         nonisolated(unsafe) let unsafeSender = sender
         nonisolated(unsafe) let unsafeSelf = self
         nonisolated(unsafe) let fallbackClient = self.client() as AnyObject?
         return MainActor.assumeIsolated {
             let runtime = AppRuntime.shared
+            // Keep the bridge pointing at the focused text client for every event that reaches
+            // the input method, including flagsChanged (modifier presses) so a global Shift
+            // hold always queries the caret of the window that currently has focus.
             runtime.attachClient((unsafeSender as AnyObject?) ?? fallbackClient, controller: unsafeSelf)
+            guard unsafeEvent.type == .keyDown || unsafeEvent.type == .keyUp else { return false }
             let keyEvent = KeyEvent(nsEvent: unsafeEvent)
             let action = HandlePolicy.decide(
                 event: keyEvent,
