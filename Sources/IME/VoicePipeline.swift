@@ -555,7 +555,9 @@ final class VoicePipeline {
 
     private func streamingPolishAvailable(snapshot: ConfigSnapshot) -> Bool {
         guard deps.llm != nil else { return false }
-        return snapshot.llm.enabled && snapshot.llm.isConfigured()
+        // Only the `live` tier polishes while recording; `final` waits for a single call
+        // after release and `off` never contacts the LLM.
+        return snapshot.llm.mode == .live && snapshot.llm.isConfigured()
     }
 
     /// Starts at most one in-flight LLM request for the whole uncommitted raw transcript.
@@ -656,7 +658,7 @@ final class VoicePipeline {
         let combinedRaw = TextJoiner.join([carried?.raw ?? "", newText])
         rawAsr = combinedRaw
         retained = nil
-        if let llm = deps.llm, snapshot.llm.enabled, snapshot.llm.isConfigured() {
+        if let llm = deps.llm, snapshot.llm.mode != .off, snapshot.llm.isConfigured() {
             guard case .success = machine.transition(.asrFinal(polish: true)) else { return }
             polishedText = nil
             deps.panel.showReady(asr: combinedRaw, polished: nil, polishFailed: false, timings: timings())
@@ -682,7 +684,7 @@ final class VoicePipeline {
             finalText = final
             let reason: String
             if deps.llm == nil { reason = "no_client" }
-            else if !snapshot.llm.enabled { reason = "disabled" }
+            else if snapshot.llm.mode == .off { reason = "disabled" }
             else { reason = "not_configured" }
             Log.shared.event(.info, .llm, "llm_skipped", fields: [("reason", reason)])
             deps.panel.showReady(asr: combinedRaw, polished: final, polishFailed: false, timings: timings())

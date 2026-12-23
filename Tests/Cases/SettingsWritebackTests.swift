@@ -177,6 +177,34 @@ enum SettingsWritebackTests {
                 expect(promptParsed.issues.isEmpty)
             },
 
+            TestCase("SettingsWriteback.llmModeSwitchWritesModeAndDropsLegacyEnabled") {
+                let old = ConfigCodec.parseLlm(llmSample).value!
+                expectEqual(old.mode, .finalOnly)
+                var new = old
+                new.mode = .live
+                let updated = SettingsWriteback.updateLlm(original: llmSample, old: old, new: new)
+                expect(updated.contains("mode = \"live\""))
+                expect(!updated.contains("enabled ="), "legacy flag removed once explicit mode is written")
+                expect(updated.contains("# LLM 服务"), "comments stay")
+                let parsed = ConfigCodec.parseLlm(updated)
+                expectEqual(parsed.value, new)
+                expect(parsed.issues.isEmpty)
+                // Switching to off then back to final keeps a single source of truth.
+                var off = new
+                off.mode = .off
+                let offText = SettingsWriteback.updateLlm(original: updated, old: new, new: off)
+                expect(offText.contains("mode = \"off\""))
+                expect(!offText.contains("enabled ="))
+                let offParsed = ConfigCodec.parseLlm(offText)
+                expectEqual(offParsed.value?.mode, .off)
+                expectEqual(offParsed.value?.isConfigured(env: [:]), false)
+                var final = off
+                final.mode = .finalOnly
+                let finalText = SettingsWriteback.updateLlm(original: offText, old: off, new: final)
+                expect(finalText.contains("mode = \"final\""))
+                expectEqual(ConfigCodec.parseLlm(finalText).value, final)
+            },
+
             TestCase("SettingsWriteback.debugTogglesAndRoundTrips") {
                 let old = ConfigCodec.parseDebug(debugSample).value!
                 var new = old

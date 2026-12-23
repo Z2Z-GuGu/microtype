@@ -200,7 +200,25 @@ enum ConfigCodec {
         case .success(let table):
             var reader = TomlReader(table: table, file: file)
             var config = LlmConfig()
-            config.enabled = reader.bool("enabled", default: config.enabled)
+            let legacyEnabled = reader.table["enabled"]?.bool
+            _ = reader.bool("enabled", default: true)
+            let modeText = reader.string("mode", default: "")
+            if !modeText.isEmpty {
+                if let mode = LlmMode(rawValue: modeText) {
+                    config.mode = mode
+                } else {
+                    reader.issues.append(ConfigIssue(
+                        file: file,
+                        line: nil,
+                        key: "mode",
+                        message: "mode 必须为 off/final/live，已回退为 final",
+                        severity: .error
+                    ))
+                    config.mode = .finalOnly
+                }
+            } else if legacyEnabled == false {
+                config.mode = .off
+            }
             config.baseUrl = reader.string("base_url", default: config.baseUrl)
             config.model = reader.string("model", default: config.model)
             config.apiKey = reader.string("api_key", default: config.apiKey)

@@ -1,8 +1,13 @@
 # LLM 润色服务：任何 OpenAI 兼容的 POST /chat/completions 服务（SSE 流式）
 # 例如 OpenAI、DeepSeek、Groq、SiliconFlow、Ollama(/v1)、自建网关。
-# "测试"按钮在设置窗口的 LLM 页。enabled = false 或未配置 key 时直接提交 ASR 原文。
-
-enabled = true
+# "测试"按钮在设置窗口的 LLM 页。未配置 key 时直接提交 ASR 原文。
+#
+# LLM 调用方式（三档）：
+#   "off"   完全不使用 LLM，直接提交 ASR 原文
+#   "final" 录音结束后只调用一次 LLM 优化（默认）
+#   "live"  录音期间按间隔频繁调用 LLM 实时润色（节流合并）
+# 旧字段 enabled = false 等价于 mode = "off"；mode 存在时以 mode 为准。
+mode = "final"
 base_url = "https://api.deepseek.com/v1"
 model = "deepseek-chat"
 api_key = "sk-..."

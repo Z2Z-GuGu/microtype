@@ -146,7 +146,10 @@ enum StreamingPolishTests {
                 let h = PipelineHarness(
                     asr: asr,
                     llm: llm,
-                    config: { $0.general.partialIntervalMs = 15 }
+                    config: {
+                        $0.general.partialIntervalMs = 15
+                        $0.llm.mode = .live
+                    }
                 )
                 h.pipeline.triggerPressed()
                 await waitUntil { h.panel.lastOptimized == "首句润色" }
@@ -197,7 +200,10 @@ enum StreamingPolishTests {
                 let h = PipelineHarness(
                     asr: asr,
                     llm: llm,
-                    config: { $0.general.partialIntervalMs = 15 }
+                    config: {
+                        $0.general.partialIntervalMs = 15
+                        $0.llm.mode = .live
+                    }
                 )
                 h.pipeline.triggerPressed()
                 await waitUntil { h.panel.lastOptimized == "语音正在输入的文本" }
@@ -236,7 +242,10 @@ enum StreamingPolishTests {
                 let h = PipelineHarness(
                     asr: asr,
                     llm: llm,
-                    config: { $0.general.partialIntervalMs = 15 }
+                    config: {
+                        $0.general.partialIntervalMs = 15
+                        $0.llm.mode = .live
+                    }
                 )
                 h.pipeline.triggerPressed()
                 await waitUntil { h.panel.lastPending == "还没有标点的文本" }
@@ -262,7 +271,10 @@ enum StreamingPolishTests {
                 let h = PipelineHarness(
                     asr: asr,
                     llm: llm,
-                    config: { $0.general.partialIntervalMs = 15 }
+                    config: {
+                        $0.general.partialIntervalMs = 15
+                        $0.llm.mode = .live
+                    }
                 )
                 h.pipeline.triggerPressed()
                 await waitUntil { llm.calls.count >= 1 }
@@ -280,7 +292,10 @@ enum StreamingPolishTests {
                 let h = PipelineHarness(
                     asr: asr,
                     llm: llm,
-                    config: { $0.general.partialIntervalMs = 15 }
+                    config: {
+                        $0.general.partialIntervalMs = 15
+                        $0.llm.mode = .live
+                    }
                 )
                 h.pipeline.triggerPressed()
                 await waitUntil { llm.calls.count >= 1 && h.panel.lastPending == "第一句话。第二句话。" }

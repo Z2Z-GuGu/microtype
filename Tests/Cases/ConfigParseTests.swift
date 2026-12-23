@@ -134,6 +134,27 @@ enum ConfigParseTests {
                 expect(customTooLong.issues.contains { $0.key == "custom_prompt" && $0.severity == .warning })
                 let disabled = ConfigCodec.parseLlm("enabled = false\napi_key = \"sk-real\"").value
                 expectEqual(disabled?.isConfigured(env: [:]), false)
+                expectEqual(disabled?.mode, .off)
+            },
+            TestCase("ConfigParse.llmModeTiersAndLegacyEnabled") {
+                let defaults = ConfigCodec.parseLlm("model = \"qwen\"")
+                expectEqual(defaults.value?.mode, .finalOnly, "missing mode defaults to final tier")
+                expectEqual(defaults.value?.enabled, true)
+                let off = ConfigCodec.parseLlm("mode = \"off\"\napi_key = \"sk-real\"")
+                expectEqual(off.value?.mode, .off)
+                expectEqual(off.value?.isConfigured(env: [:]), false)
+                let live = ConfigCodec.parseLlm("mode = \"live\"")
+                expectEqual(live.value?.mode, .live)
+                expectEqual(live.value?.enabled, true)
+                // Legacy enabled = false maps to off when mode is absent...
+                let legacyOff = ConfigCodec.parseLlm("enabled = false")
+                expectEqual(legacyOff.value?.mode, .off)
+                // ...but an explicit mode wins over the legacy flag.
+                let explicitWins = ConfigCodec.parseLlm("enabled = false\nmode = \"live\"")
+                expectEqual(explicitWins.value?.mode, .live)
+                let invalid = ConfigCodec.parseLlm("mode = \"frequent\"")
+                expectEqual(invalid.value?.mode, .finalOnly)
+                expect(issuesHaveError(invalid.issues, key: "mode"))
             },
             TestCase("ConfigParse.replacementsValidation") {
                 let valid = ConfigCodec.parseReplacements("""

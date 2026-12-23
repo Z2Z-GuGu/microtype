@@ -66,7 +66,12 @@ enum SettingsWriteback {
 
     static func updateLlm(original: String, old: LlmConfig, new: LlmConfig) -> String {
         var text = original
-        write(&text, target: .top("enabled"), old: old.enabled, new: new.enabled)
+        if old.mode != new.mode {
+            text = TomlEditor.setValue(text, target: .top("mode"), literal: TomlEditor.formatString(new.mode.rawValue))
+            // Drop the legacy flag once the explicit mode is written so the file has a
+            // single source of truth.
+            text = TomlEditor.removeValue(text, target: .top("enabled"))
+        }
         write(&text, target: .top("base_url"), old: old.baseUrl, new: new.baseUrl)
         write(&text, target: .top("model"), old: old.model, new: new.model)
         write(&text, target: .top("api_key"), old: old.apiKey, new: new.apiKey)

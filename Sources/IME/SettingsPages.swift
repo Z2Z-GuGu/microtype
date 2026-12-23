@@ -336,7 +336,7 @@ final class LlmPageController: NSObject, SettingsPageController {
     private let form = SettingsForm()
     var view: NSView { form.view }
 
-    private let enabledCheck: NSButton
+    private let modePopup: NSPopUpButton
     private let baseUrlField: NSTextField
     private let modelField: NSTextField
     private let apiKeyField: NSTextField
@@ -353,7 +353,8 @@ final class LlmPageController: NSObject, SettingsPageController {
     private(set) var isTesting = false
 
     override init() {
-        enabledCheck = form.checkbox("启用 LLM 润色", on: true, x: 16, y: 16, width: 180)
+        let modeTitles = LlmMode.allCases.map(\.title)
+        modePopup = form.popup(modeTitles, selected: LlmMode.finalOnly.title, x: 130, y: 14, width: 392)
         baseUrlField = form.field("", x: 130, y: 46, width: 170)
         modelField = form.field("", x: 130, y: 78, width: 170)
         apiKeyField = form.field("", x: 130, y: 110, width: 170, secure: true)
@@ -368,6 +369,7 @@ final class LlmPageController: NSObject, SettingsPageController {
         customPromptField = form.field("", x: 130, y: 238, width: 380)
 
         super.init()
+        form.label("LLM 使用方式", x: 16, y: 17, width: 106)
         form.label("Base URL", x: 16, y: 49, width: 106)
         form.label("Model", x: 16, y: 81, width: 106)
         form.label("API Key", x: 16, y: 113, width: 106)
@@ -397,7 +399,7 @@ final class LlmPageController: NSObject, SettingsPageController {
 
     func reload(from snapshot: ConfigSnapshot) {
         let l = snapshot.llm
-        enabledCheck.state = l.enabled ? .on : .off
+        modePopup.selectItem(withTitle: l.mode.title)
         baseUrlField.stringValue = l.baseUrl
         modelField.stringValue = l.model
         apiKeyField.stringValue = l.apiKey
@@ -414,7 +416,8 @@ final class LlmPageController: NSObject, SettingsPageController {
 
     private func collect() throws -> LlmConfig {
         var config = LlmConfig()
-        config.enabled = enabledCheck.state == .on
+        let modeIndex = modePopup.indexOfSelectedItem
+        config.mode = LlmMode.allCases.indices.contains(modeIndex) ? LlmMode.allCases[modeIndex] : .finalOnly
         config.baseUrl = baseUrlField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         config.model = modelField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         config.apiKey = apiKeyField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -468,7 +471,7 @@ final class LlmPageController: NSObject, SettingsPageController {
             return
         }
         guard config.isConfigured() else {
-            testStatus.stringValue = "LLM 未启用或未配置 API Key（或仍为占位符 sk=...）"
+            testStatus.stringValue = "LLM 已关闭或未配置 API Key（或仍为占位符 sk=...）"
             testStatus.textColor = .systemRed
             return
         }
@@ -928,7 +931,7 @@ final class DebugPageController: NSObject, SettingsPageController {
         lines.append("config_dir=\(AppPaths.configDir().path)")
         lines.append("microphone=\(permissionDescription(mic))")
         lines.append("input_monitoring=\(CGPreflightListenEventAccess() ? "granted" : "missing")")
-        lines.append("llm_enabled=\(snapshot.llm.enabled) asr_configured=\(snapshot.asr.isConfigured()) llm_configured=\(snapshot.llm.isConfigured())")
+        lines.append("llm_enabled=\(snapshot.llm.enabled) llm_mode=\(snapshot.llm.mode.rawValue) asr_configured=\(snapshot.asr.isConfigured()) llm_configured=\(snapshot.llm.isConfigured())")
         lines.append("config_errors=\(snapshot.errors.count) warnings=\(snapshot.warnings.count)")
         for issue in snapshot.issues.prefix(10) {
             lines.append("issue: \(issue)")

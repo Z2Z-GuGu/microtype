@@ -162,6 +162,101 @@ enum PolishFlowTests {
                 expectEqual(h.pipeline.finalText, "")
             },
 
+            TestCase("LlmTier.defaultConfigIsFinalOnly") {
+                expectEqual(LlmConfig().mode, .finalOnly)
+                expectEqual(LlmConfig().enabled, true)
+            },
+
+            TestCase("LlmTier.offNeverCallsLlmEvenWithPartialPreview") {
+                let flag = StreamingPolishTests.Flag()
+                flag.partial = "第一句话。"
+                flag.finalText = "第一句话。"
+                let asr = FakeAsr { _, _, _ in flag.released ? flag.finalText : flag.partial }
+                let llm = FakeLlm { _, _, _, _ in "不应调用" }
+                let h = PipelineHarness(
+                    asr: asr,
+                    llm: llm,
+                    config: {
+                        $0.general.partialIntervalMs = 15
+                        $0.llm.mode = .off
+                    }
+                )
+                h.pipeline.triggerPressed()
+                await waitUntil { h.panel.lastPending == "第一句话。" }
+                try? await Task.sleep(nanoseconds: 60_000_000)
+                await drainMainActor()
+                expectEqual(llm.calls.count, 0, "off tier never calls LLM while recording")
+                expectEqual(h.panel.lastOptimized, "", "no highlighted optimized text in off tier")
+                flag.released = true
+                h.pipeline.triggerReleased()
+                await h.pipeline.waitForCurrentWork()
+                expectEqual(h.pipeline.state, .ready)
+                expectEqual(llm.calls.count, 0, "off tier never calls LLM after release")
+                expectEqual(h.pipeline.rawAsr, "第一句话。")
+                expectEqual(h.pipeline.finalText, "第一句话。")
+                expectEqual(h.panel.lastReady?.polished, "第一句话。")
+                expectEqual(h.panel.lastReady?.polishFailed, false)
+                h.pipeline.commitPolished()
+                await h.pipeline.waitForCurrentWork()
+                expectEqual(h.client.inserted, ["第一句话。"])
+            },
+
+            TestCase("LlmTier.finalOnlyCallsOnceAfterRelease") {
+                let flag = StreamingPolishTests.Flag()
+                flag.partial = "第一句话。"
+                flag.finalText = "第一句话。"
+                let asr = FakeAsr { _, _, _ in flag.released ? flag.finalText : flag.partial }
+                let llm = FakeLlm { text, _, _, _ in "润色：" + text }
+                let h = PipelineHarness(
+                    asr: asr,
+                    llm: llm,
+                    config: {
+                        $0.general.partialIntervalMs = 15
+                        $0.llm.mode = .finalOnly
+                    }
+                )
+                h.pipeline.triggerPressed()
+                await waitUntil { h.panel.lastPending == "第一句话。" }
+                // Let several partial ticks pass: the final tier must stay silent while recording.
+                try? await Task.sleep(nanoseconds: 80_000_000)
+                await drainMainActor()
+                expectEqual(llm.calls.count, 0, "final tier does not call LLM during recording")
+                expectEqual(h.panel.lastOptimized, "")
+                flag.released = true
+                h.pipeline.triggerReleased()
+                await h.pipeline.waitForCurrentWork()
+                expectEqual(h.pipeline.state, .ready)
+                expectEqual(llm.calls.count, 1, "final tier makes exactly one LLM call")
+                expectEqual(llm.calls.first?.text, "第一句话。")
+                expectEqual(h.pipeline.finalText, "润色：第一句话。")
+                expectEqual(h.panel.lastReady?.polished, "润色：第一句话。")
+                h.pipeline.commitPolished()
+                await h.pipeline.waitForCurrentWork()
+                expectEqual(h.client.inserted, ["润色：第一句话。"])
+            },
+
+            TestCase("LlmTier.liveCallsDuringRecording") {
+                let flag = StreamingPolishTests.Flag()
+                flag.partial = "第一句话。"
+                flag.finalText = "第一句话。"
+                let asr = FakeAsr { _, _, _ in flag.released ? flag.finalText : flag.partial }
+                let llm = FakeLlm { text, _, _, _ in "实时润色" }
+                let h = PipelineHarness(
+                    asr: asr,
+                    llm: llm,
+                    config: {
+                        $0.general.partialIntervalMs = 15
+                        $0.llm.mode = .live
+                    }
+                )
+                h.pipeline.triggerPressed()
+                await waitUntil { llm.calls.count >= 1 && h.panel.lastOptimized == "实时润色" }
+                expectEqual(h.pipeline.state, .recording, "live tier calls LLM during recording")
+                expectEqual(llm.calls.first?.text, "第一句话。")
+                h.pipeline.cancel()
+                await h.pipeline.waitForCurrentWork()
+            },
+
             TestCase("PolishFlow.punctuationHelperBoundaries") {
                 expectEqual(VoicePipeline.isPunctuationOnly("..."), true)
                 expectEqual(VoicePipeline.isPunctuationOnly("。！？，"), true)

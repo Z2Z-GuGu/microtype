@@ -91,8 +91,27 @@ struct AsrConfig: Equatable, Sendable {
     }
 }
 
+/// How often the LLM is consulted for a dictation session.
+enum LlmMode: String, CaseIterable, Sendable {
+    /// Never call the LLM; the ASR transcript is submitted as-is.
+    case off = "off"
+    /// Call the LLM once after the recording ends and the final ASR result is available.
+    case finalOnly = "final"
+    /// Call the LLM repeatedly while recording (throttled, whole-transcript requests).
+    case live = "live"
+
+    var title: String {
+        switch self {
+        case .off: return "不使用 LLM（直接用 ASR 原文）"
+        case .finalOnly: return "录音结束后调用一次 LLM 优化"
+        case .live: return "录音期间频繁调用 LLM 实时润色"
+        }
+    }
+}
+
 struct LlmConfig: Equatable, Sendable {
-    var enabled: Bool = true
+    /// Default: one LLM pass after release (tier 2).
+    var mode: LlmMode = .finalOnly
     var baseUrl: String = "https://api.deepseek.com/v1"
     var model: String = "deepseek-chat"
     var apiKey: String = ""
@@ -106,10 +125,23 @@ struct LlmConfig: Equatable, Sendable {
     var translateTo: String = ""
 
     static let knownKeys: Set<String> = [
-        "enabled", "base_url", "model", "api_key", "api_key_env", "temperature", "max_tokens",
+        "mode", "enabled", "base_url", "model", "api_key", "api_key_env", "temperature", "max_tokens",
         "first_token_timeout_s", "total_timeout_s", "style", "custom_prompt", "translate_to",
     ]
     static let styles: Set<String> = ["natural", "concise", "formal", "custom"]
+
+    /// Legacy `enabled` flag (still parsed/honored for old llm.toml files).
+    /// `enabled = false` maps to `.off`; `true` keeps the selected mode.
+    var enabled: Bool {
+        get { mode != .off }
+        set {
+            if newValue {
+                if mode == .off { mode = .finalOnly }
+            } else {
+                mode = .off
+            }
+        }
+    }
 
     func resolvedAPIKey(env: [String: String] = ProcessInfo.processInfo.environment) -> String {
         if !apiKeyEnv.isEmpty, let value = env[apiKeyEnv], !value.isEmpty {
