@@ -49,6 +49,43 @@ struct AudioInputDeviceInfo: Equatable, Sendable {
     let name: String
 }
 
+/// One entry in the settings window's input-device popup (title shown, UID written to config).
+struct InputDeviceChoice: Equatable, Sendable {
+    let title: String
+    let uid: String
+}
+
+/// Pure mapping from CoreAudio input devices to dropdown items, including a "system default"
+/// choice (empty UID) and a fallback entry when the configured device is currently unplugged.
+enum InputDeviceMenu {
+    static let defaultTitle = "系统默认（自动选择）"
+
+    static func choices(devices: [AudioInputDeviceInfo], selectedUID: String) -> [InputDeviceChoice] {
+        var result: [InputDeviceChoice] = [InputDeviceChoice(title: defaultTitle, uid: "")]
+        var titleCounts: [String: Int] = [:]
+        for device in devices where !device.uid.isEmpty {
+            titleCounts[device.name, default: 0] += 1
+        }
+        for device in devices where !device.uid.isEmpty {
+            var title = device.name
+            if (titleCounts[device.name] ?? 0) > 1 {
+                title += " (\(device.uid))"
+            }
+            result.append(InputDeviceChoice(title: title, uid: device.uid))
+        }
+        let trimmed = selectedUID.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty && !result.contains(where: { $0.uid == trimmed }) {
+            result.append(InputDeviceChoice(title: "\(trimmed)（当前不可用）", uid: trimmed))
+        }
+        return result
+    }
+
+    static func selectedIndex(choices: [InputDeviceChoice], uid: String) -> Int {
+        let trimmed = uid.trimmingCharacters(in: .whitespacesAndNewlines)
+        return choices.firstIndex(where: { $0.uid == trimmed }) ?? 0
+    }
+}
+
 enum AudioDevices {
     static func defaultInputDeviceID() -> AudioDeviceID? {
         CoreAudioProperty.get(

@@ -28,7 +28,8 @@ final class GeneralPageController: NSObject, SettingsPageController {
     private let silenceMsField: NSTextField
     private let silenceDbField: NSTextField
     private let maxDurationField: NSTextField
-    private let inputDeviceField: NSTextField
+    private let inputDevicePopup: NSPopUpButton
+    private var inputDeviceUIDs: [String] = []
     private let languageField: NSTextField
     private let partialIntervalField: NSTextField
     private let duckRatioField: NSTextField
@@ -45,7 +46,7 @@ final class GeneralPageController: NSObject, SettingsPageController {
         silenceDbField = form.field("-45", x: 140, y: 208, width: 100)
         maxDurationField = form.field("60", x: 140, y: 240, width: 100)
 
-        inputDeviceField = form.field("", x: 420, y: 16, width: 100)
+        inputDevicePopup = form.popup([], selected: "", x: 420, y: 14, width: 100)
         languageField = form.field("zh", x: 420, y: 48, width: 100)
         partialIntervalField = form.field("900", x: 420, y: 80, width: 100)
         duckRatioField = form.field("0.2", x: 420, y: 112, width: 100)
@@ -61,7 +62,7 @@ final class GeneralPageController: NSObject, SettingsPageController {
         form.label("静音门限 (dBFS)", x: 16, y: 211, width: 116)
         form.label("最长录音 (s)", x: 16, y: 243, width: 116)
 
-        form.label("输入设备 UID", x: 292, y: 19, width: 120)
+        form.label("输入设备", x: 292, y: 19, width: 120)
         form.label("识别语言", x: 292, y: 51, width: 120)
         form.label("预览间隔 (ms)", x: 292, y: 83, width: 120)
         form.label("闪避倍率 (0~1)", x: 292, y: 115, width: 120)
@@ -87,7 +88,7 @@ final class GeneralPageController: NSObject, SettingsPageController {
         silenceMsField.stringValue = String(g.silenceMs)
         silenceDbField.stringValue = String(g.silenceDb)
         maxDurationField.stringValue = String(g.maxDurationS)
-        inputDeviceField.stringValue = g.inputDevice
+        reloadInputDevices(selectedUID: g.inputDevice)
         languageField.stringValue = g.language
         partialIntervalField.stringValue = String(g.partialIntervalMs)
         duckRatioField.stringValue = String(g.duckRatio)
@@ -106,12 +107,21 @@ final class GeneralPageController: NSObject, SettingsPageController {
         config.silenceMs = try requireInt(silenceMsField, "静音阈值", min: 0, max: 60_000)
         config.silenceDb = try requireDouble(silenceDbField, "静音门限", min: -120, max: 0)
         config.maxDurationS = try requireInt(maxDurationField, "最长录音", min: 1, max: 600)
-        config.inputDevice = inputDeviceField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let deviceIndex = inputDevicePopup.indexOfSelectedItem
+        config.inputDevice = (deviceIndex >= 0 && deviceIndex < inputDeviceUIDs.count) ? inputDeviceUIDs[deviceIndex] : ""
         config.language = languageField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         config.partialIntervalMs = try requireInt(partialIntervalField, "预览间隔", min: 0, max: 60_000)
         config.duckRatio = try requireDouble(duckRatioField, "闪避倍率", min: 0, max: 1)
         config.duckRampMs = try requireInt(duckRampField, "闪避时长", min: 0, max: 5_000)
         return config
+    }
+
+    private func reloadInputDevices(selectedUID: String) {
+        let choices = InputDeviceMenu.choices(devices: AudioDevices.listInputDevices(), selectedUID: selectedUID)
+        inputDeviceUIDs = choices.map(\.uid)
+        inputDevicePopup.removeAllItems()
+        inputDevicePopup.addItems(withTitles: choices.map(\.title))
+        inputDevicePopup.selectItem(at: InputDeviceMenu.selectedIndex(choices: choices, uid: selectedUID))
     }
 
     func save() {
