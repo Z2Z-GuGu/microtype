@@ -88,9 +88,21 @@ enum PanelLayoutTests {
                 expect(p.y >= screen1.minY + 8 && p.y + size.height <= screen1.maxY - 8, "must clamp on primary screen: \(p)")
             },
             TestCase("PanelMode.heightsAndEquality") {
-                expectEqual(PreviewMode.recording(level: 0.1, duration: 2, partial: "").panelHeight, 84)
-                expectEqual(PreviewMode.error(message: "x", canRetry: true, timings: PanelTimings()).panelHeight, 88)
-                expect(PreviewMode.ready(asr: "你好", polished: nil, polishFailed: false, timings: PanelTimings()).panelHeight > 84)
+                expectEqual(PreviewMode.recording(level: 0.1, duration: 2, partial: "").panelHeight, 56)
+                expectEqual(PreviewMode.recording(level: 0.1, duration: 1, partial: "你好").panelHeight, 86)
+                expectEqual(PreviewMode.error(message: "x", canRetry: true, timings: PanelTimings()).panelHeight, 64)
+                expectEqual(PreviewMode.transcribing(asr: "", timings: PanelTimings()).panelHeight, 48)
+                expectEqual(PreviewMode.ready(asr: "你好", polished: nil, polishFailed: false, timings: PanelTimings()).panelHeight, 48)
+                let long = String(repeating: "好", count: 40)
+                expectEqual(PreviewMode.ready(asr: long, polished: nil, polishFailed: false, timings: PanelTimings()).panelHeight, 70)
+                expectEqual(PreviewMode.ready(asr: "你好", polished: "你好", polishFailed: false, timings: PanelTimings()).panelHeight, 48)
+            },
+            TestCase("PanelMode.displayTextPrefersPolished") {
+                let timings = PanelTimings()
+                expectEqual(PreviewMode.ready(asr: "原文", polished: nil, polishFailed: false, timings: timings).displayText, "原文")
+                expectEqual(PreviewMode.ready(asr: "原文", polished: "润色", polishFailed: false, timings: timings).displayText, "润色")
+                expectEqual(PreviewMode.ready(asr: "原文", polished: "", polishFailed: false, timings: timings).displayText, "原文")
+                expectEqual(PreviewMode.transcribing(asr: "识别中文本", timings: timings).displayText, "识别中文本")
             },
         ]
     }

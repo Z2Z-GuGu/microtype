@@ -14,24 +14,66 @@ enum PreviewMode: Equatable, Sendable {
     case ready(asr: String, polished: String?, polishFailed: Bool, timings: PanelTimings)
     case error(message: String, canRetry: Bool, timings: PanelTimings)
 
+    /// The text currently shown in the single rounded box: the polished result when available,
+    /// otherwise the raw ASR transcript (plain, without highlight).
+    var displayText: String {
+        switch self {
+        case .hidden:
+            return ""
+        case .recording(_, _, let partial):
+            return partial
+        case .transcribing(let asr, _):
+            return asr
+        case .ready(let asr, let polished, _, _):
+            if let polished, !polished.isEmpty { return polished }
+            return asr
+        case .error(let message, _, _):
+            return message
+        }
+    }
+
     var panelHeight: CGFloat {
         switch self {
         case .hidden:
             return 0
         case .recording(_, _, let partial):
-            return partial.isEmpty ? 84 : 112
+            return partial.isEmpty ? 56 : 86
         case .transcribing(let asr, _):
-            return Self.hasSecondSection(asr: asr, polished: nil) ? 112 : 84
+            return Self.textPanelHeight(asr)
         case .ready(let asr, let polished, _, _):
-            return Self.hasSecondSection(asr: asr, polished: polished) ? 112 : 88
+            let text = (polished?.isEmpty == false) ? (polished ?? asr) : asr
+            return Self.textPanelHeight(text)
         case .error:
-            return 88
+            return 64
         }
     }
 
-    private static func hasSecondSection(asr: String, polished: String?) -> Bool {
-        if let polished, !polished.isEmpty { return true }
-        return !asr.isEmpty
+    static func textPanelHeight(_ text: String) -> CGFloat {
+        guard !text.isEmpty else { return 48 }
+        return estimatedLineCount(text) <= 1 ? 48 : 70
+    }
+
+    /// Rough line estimate matching the 14 pt font in the 380 pt wide panel (24.5 CJK units
+    /// per line, max two lines drawn). Used only to pick the panel height.
+    static func estimatedLineCount(_ text: String) -> Int {
+        var units: CGFloat = 0
+        var lines = 1
+        for character in text {
+            if character == "\n" {
+                if lines < 2 { lines += 1 }
+                units = 0
+                continue
+            }
+            let scalar = character.unicodeScalars.first?.value ?? 0
+            let width: CGFloat = scalar > 0x2E80 ? 1.0 : 0.56
+            if units + width > 24.5 {
+                if lines < 2 { lines += 1 }
+                units = width
+            } else {
+                units += width
+            }
+        }
+        return max(1, lines)
     }
 }
 

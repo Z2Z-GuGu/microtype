@@ -13,6 +13,8 @@ scripts/install-dev.sh    # 拷贝到 ~/Library/Input Methods/
 2. 切到 Microtype 输入源，按 `v`（或点菜单栏输入法下拉列表里的「Microtype 设置…」）打开配置窗口，填写 ASR / LLM 的 `base_url`、`model`、`api_key` 并点"测试"；在「调试」页点「请求麦克风」「请求输入监控」完成授权（输入监控未授权时会自动打开系统设置对应面板，打开 Microtype 开关后切回设置窗口即自动刷新状态）。
 3. 在 Notes / 浏览器文本框 / Slack / VS Code / Terminal 中：按住 Shift 说话 → 松开 → 空格提交。
 
+预览面板出现在光标/插入点附近，是一个圆角文本框：未润色的 ASR 原文无底色，LLM 润色完成后显示为浅绿色（`#d8f999`）宽底线（文字行底部 2/5 高度），不显示"润色中"等中间状态；按 `Space` 提交润色文本、`Enter` 提交原文、`Esc` 取消。
+
 退出或再次打开设置：切到 Microtype 输入源，点菜单栏输入法下拉列表中的「Microtype 设置…」或「退出 Microtype」；也可在终端执行 `killall Microtype`。
 
 ## 配置文件

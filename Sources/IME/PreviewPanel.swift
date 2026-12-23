@@ -16,9 +16,9 @@ final class PreviewPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 
     init() {
-        canvas = PreviewCanvasView(frame: NSRect(x: 0, y: 0, width: PanelLayout.panelWidth, height: 112))
+        canvas = PreviewCanvasView(frame: NSRect(x: 0, y: 0, width: PanelLayout.panelWidth, height: 48))
         super.init(
-            contentRect: NSRect(x: 0, y: 0, width: PanelLayout.panelWidth, height: 112),
+            contentRect: NSRect(x: 0, y: 0, width: PanelLayout.panelWidth, height: 48),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: true
@@ -69,7 +69,8 @@ final class PreviewPanel: NSPanel {
     }
 }
 
-/// AppKit drawing for the three-section preview: recording / blue-backed ASR / unbounded polish.
+/// AppKit drawing for the single rounded text box: plain raw text (no background) and a wide
+/// light-green underlines (bottom 2/5 of the glyph line) once the LLM-polished text is shown.
 @MainActor
 final class PreviewCanvasView: NSView {
     weak var panel: PreviewPanel?
@@ -77,7 +78,12 @@ final class PreviewCanvasView: NSView {
         didSet { needsDisplay = true }
     }
 
-    override var isFlipped: Bool { false }
+    /// #d8f999
+    static let highlightColor = NSColor(srgbRed: 216.0 / 255.0, green: 249.0 / 255.0, blue: 153.0 / 255.0, alpha: 1.0)
+    private static let fontSize: CGFloat = 14
+    private static let textInset: CGFloat = 14
+
+    override var isFlipped: Bool { true }
 
     override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
@@ -86,18 +92,24 @@ final class PreviewCanvasView: NSView {
             return
         case .recording(let level, let duration, let partial):
             drawRecording(level: level, duration: duration, partial: partial, ctx: ctx)
-        case .transcribing(let asr, let timings):
-            drawTextSections(asr: asr, polished: nil, polishFailed: false, placeholderPolish: nil, timings: timings, errorMessage: nil, canRetry: false)
-        case .ready(let asr, let polished, let polishFailed, let timings):
-            let placeholder: String? = (polished == nil && !polishFailed) ? "润色中…" : nil
-            drawTextSections(asr: asr, polished: polished, polishFailed: polishFailed, placeholderPolish: placeholder, timings: timings, errorMessage: nil, canRetry: false)
-        case .error(let message, let canRetry, let timings):
-            drawTextSections(asr: "", polished: nil, polishFailed: false, placeholderPolish: nil, timings: timings, errorMessage: message, canRetry: canRetry)
+        case .transcribing(let asr, _):
+            drawRoundedBackground(ctx: ctx)
+            drawTextBox(text: asr, highlighted: false, color: asr.isEmpty ? .secondaryLabelColor : .labelColor, maxLines: 2)
+        case .ready(let asr, let polished, let polishFailed, _):
+            drawRoundedBackground(ctx: ctx)
+            let hasPolished = (polished?.isEmpty == false)
+            let text = hasPolished ? (polished ?? asr) : asr
+            let highlighted = hasPolished && !polishFailed && polished != asr
+            drawTextBox(text: text, highlighted: highlighted, color: .labelColor, maxLines: 2)
+        case .error(let message, let canRetry, _):
+            drawRoundedBackground(ctx: ctx)
+            drawError(message: message, canRetry: canRetry)
         }
     }
 
-    private func drawRoundedBackground(_ rect: NSRect, ctx: CGContext) {
-        let path = CGPath(roundedRect: rect.insetBy(dx: 1, dy: 1), cornerWidth: 12, cornerHeight: 12, transform: nil)
+    private func drawRoundedBackground(ctx: CGContext) {
+        let rect = bounds.insetBy(dx: 1, dy: 1)
+        let path = CGPath(roundedRect: rect, cornerWidth: 12, cornerHeight: 12, transform: nil)
         ctx.addPath(path)
         ctx.setFillColor(NSColor.windowBackgroundColor.withAlphaComponent(0.97).cgColor)
         ctx.fillPath()
@@ -108,10 +120,9 @@ final class PreviewCanvasView: NSView {
     }
 
     private func drawRecording(level: Float, duration: Double, partial: String, ctx: CGContext) {
-        drawRoundedBackground(bounds, ctx: ctx)
+        drawRoundedBackground(ctx: ctx)
 
-        // Microphone icon (SF Symbol, fallback: filled circle).
-        let iconRect = NSRect(x: 16, y: bounds.height - 44, width: 28, height: 28)
+        let iconRect = NSRect(x: 14, y: 12, width: 20, height: 20)
         if let image = NSImage(systemSymbolName: "mic.fill", accessibilityDescription: "录音") {
             let tinted = NSImage(size: iconRect.size, flipped: false) { rect in
                 image.draw(in: rect)
@@ -122,121 +133,134 @@ final class PreviewCanvasView: NSView {
             tinted.draw(in: iconRect)
         } else {
             NSColor.systemRed.setFill()
-            NSBezierPath(ovalIn: iconRect.insetBy(dx: 6, dy: 6)).fill()
+            NSBezierPath(ovalIn: iconRect.insetBy(dx: 4, dy: 4)).fill()
         }
 
-        // Level meter: 10 segments, lit according to level (0...1).
-        let segmentCount = 10
-        let meterX: CGFloat = 56
-        let meterY: CGFloat = bounds.height - 40
-        let segWidth: CGFloat = 14
-        let segGap: CGFloat = 4
+        let segmentCount = 8
+        let segWidth: CGFloat = 10
+        let segGap: CGFloat = 3
+        let meterX: CGFloat = 42
+        let meterY: CGFloat = 16
         let clamped = max(0, min(1, level))
         for index in 0..<segmentCount {
-            let fraction: CGFloat = CGFloat(index + 1) / CGFloat(segmentCount)
-            let lit: Bool = fraction <= CGFloat(clamped) + 0.001
-            let x: CGFloat = meterX + CGFloat(index) * (segWidth + segGap)
-            let rect = NSRect(x: x, y: meterY, width: segWidth, height: 14)
-            let color: NSColor
-            if lit {
-                color = index >= 8 ? NSColor.systemOrange : NSColor.systemGreen
-            } else {
-                color = NSColor.quaternaryLabelColor
-            }
+            let fraction = CGFloat(index + 1) / CGFloat(segmentCount)
+            let lit = fraction <= CGFloat(clamped) + 0.001
+            let rect = NSRect(
+                x: meterX + CGFloat(index) * (segWidth + segGap),
+                y: meterY,
+                width: segWidth,
+                height: 12
+            )
+            let color: NSColor = lit ? (index >= 6 ? .systemOrange : .systemGreen) : .quaternaryLabelColor
             color.setFill()
-            NSBezierPath(roundedRect: rect, xRadius: 3, yRadius: 3).fill()
+            NSBezierPath(roundedRect: rect, xRadius: 2.5, yRadius: 2.5).fill()
         }
 
-        drawString(String(format: "录音 %.1fs", duration), at: NSPoint(x: 56, y: bounds.height - 64), width: 200, font: .monospacedDigitSystemFont(ofSize: 13, weight: .medium), color: .labelColor)
-        drawString("松开结束 · Esc 取消", at: NSPoint(x: bounds.width - 196, y: bounds.height - 40), width: 184, font: .systemFont(ofSize: 11), color: .secondaryLabelColor, alignment: .right)
+        drawString(
+            String(format: "录音 %.1fs", duration),
+            at: NSPoint(x: 150, y: 13),
+            width: 140,
+            font: .monospacedDigitSystemFont(ofSize: 12, weight: .medium),
+            color: .labelColor
+        )
+        drawString(
+            "松开结束",
+            at: NSPoint(x: bounds.width - 86, y: 14),
+            width: 72,
+            font: .systemFont(ofSize: 11),
+            color: .secondaryLabelColor,
+            alignment: .right
+        )
 
-        // Live partial transcript (blue-backed section) during incremental preview.
         if !partial.isEmpty {
-            let box = NSRect(x: 8, y: 6, width: bounds.width - 16, height: 36)
-            NSColor.systemBlue.withAlphaComponent(0.16).setFill()
-            NSBezierPath(roundedRect: box, xRadius: 6, yRadius: 6).fill()
-            let attrs: [NSAttributedString.Key: Any] = [
-                .font: NSFont.systemFont(ofSize: 13),
-                .foregroundColor: NSColor.labelColor,
-            ]
-            NSAttributedString(string: partial, attributes: attrs).draw(
-                with: box.insetBy(dx: 6, dy: 5),
-                options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine]
+            drawTextBox(
+                text: partial,
+                highlighted: false,
+                color: .labelColor,
+                maxLines: 2,
+                textRect: NSRect(x: Self.textInset, y: 38, width: bounds.width - Self.textInset * 2, height: 40)
             )
         }
     }
 
-    private func drawTextSections(
-        asr: String,
-        polished: String?,
-        polishFailed: Bool,
-        placeholderPolish: String?,
-        timings: PanelTimings,
-        errorMessage: String?,
-        canRetry: Bool
+    private func drawTextBox(
+        text: String,
+        highlighted: Bool,
+        color: NSColor,
+        maxLines: Int,
+        textRect: NSRect? = nil
     ) {
-        let ctx = NSGraphicsContext.current!.cgContext
-        drawRoundedBackground(bounds, ctx: ctx)
+        guard !text.isEmpty else { return }
+        let rect = textRect ?? NSRect(
+            x: Self.textInset,
+            y: 13,
+            width: bounds.width - Self.textInset * 2,
+            height: bounds.height - 26
+        )
+        let font = NSFont.systemFont(ofSize: Self.fontSize, weight: .regular)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineBreakMode = .byTruncatingTail
+        paragraph.lineSpacing = 3
+        let attributed = NSAttributedString(string: text, attributes: [
+            .font: font,
+            .foregroundColor: color,
+            .paragraphStyle: paragraph,
+        ])
 
-        let contentWidth = bounds.width - 24
-        var top: CGFloat = bounds.height - 12
+        let storage = NSTextStorage(attributedString: attributed)
+        let layout = NSLayoutManager()
+        let container = NSTextContainer(size: NSSize(width: rect.width, height: rect.height))
+        container.lineFragmentPadding = 0
+        container.maximumNumberOfLines = maxLines
+        container.lineBreakMode = .byTruncatingTail
+        layout.addTextContainer(container)
+        storage.addLayoutManager(layout)
+        layout.ensureLayout(for: container)
+        let glyphRange = layout.glyphRange(for: container)
+        guard glyphRange.length > 0 else { return }
 
-        if let errorMessage {
-            let text = NSAttributedString(string: errorMessage, attributes: [
-                .font: NSFont.systemFont(ofSize: 13, weight: .medium),
-                .foregroundColor: NSColor.systemRed,
-            ])
-            text.draw(with: NSRect(x: 12, y: top - 40, width: contentWidth, height: 40), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
-            top -= 46
-        } else {
-            // Section 1: ASR text with blue background (or "识别中…" while waiting).
-            let asrDisplay = asr.isEmpty ? (placeholderPolish ?? "识别中…") : asr
-            let asrAttrs: [NSAttributedString.Key: Any] = [
-                .font: NSFont.systemFont(ofSize: 13),
-                .foregroundColor: asr.isEmpty ? NSColor.secondaryLabelColor : NSColor.labelColor,
-            ]
-            let asrText = NSAttributedString(string: asrDisplay, attributes: asrAttrs)
-            let asrHeight: CGFloat = 36
-            let asrRect = NSRect(x: 8, y: top - asrHeight, width: bounds.width - 16, height: asrHeight)
-            NSColor.systemBlue.withAlphaComponent(0.16).setFill()
-            NSBezierPath(roundedRect: asrRect, xRadius: 6, yRadius: 6).fill()
-            asrText.draw(with: asrRect.insetBy(dx: 6, dy: 5), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
-            top -= asrHeight + 6
-
-            // Section 2: polished text (no background) or status placeholder.
-            if let polished, !polished.isEmpty {
-                let paragraph = NSMutableParagraphStyle()
-                paragraph.lineBreakMode = .byTruncatingTail
-                let polishedText = NSAttributedString(string: polished, attributes: [
-                    .font: NSFont.systemFont(ofSize: 13),
-                    .foregroundColor: NSColor.labelColor,
-                    .paragraphStyle: paragraph,
-                ])
-                let rect = NSRect(x: 8, y: top - 34, width: contentWidth, height: 34)
-                polishedText.draw(with: rect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
-                top -= 38
-            } else if let placeholderPolish {
-                drawString(placeholderPolish, at: NSPoint(x: 10, y: top - 22), width: contentWidth, font: .systemFont(ofSize: 12), color: .secondaryLabelColor)
-                top -= 26
+        if highlighted {
+            Self.highlightColor.setFill()
+            layout.enumerateLineFragments(forGlyphRange: glyphRange) { _, usedRect, _, _, _ in
+                // Wide underline: a background band covering the bottom 2/5 of the text line.
+                let bandHeight = usedRect.height * 0.4
+                let band = NSRect(
+                    x: rect.minX + usedRect.minX,
+                    y: rect.minY + usedRect.minY + usedRect.height - bandHeight,
+                    width: usedRect.width,
+                    height: bandHeight
+                )
+                NSBezierPath(roundedRect: band, xRadius: 1.5, yRadius: 1.5).fill()
             }
         }
-
-        // Bottom status / timing row.
-        var statusParts: [String] = []
-        if timings.showTiming {
-            if let asrMs = timings.asrMs { statusParts.append(String(format: "ASR %.0fms", asrMs)) }
-            if let llmMs = timings.llmMs { statusParts.append(String(format: "LLM %.0fms", llmMs)) }
-        }
-        if polishFailed { statusParts.append("润色失败") }
-        if errorMessage != nil {
-            statusParts.append(canRetry ? "R 重试 · Esc 取消" : "Esc 取消")
-        } else {
-            statusParts.append("Space 提交 · Enter 原文 · Esc 取消")
-        }
-        drawString(statusParts.joined(separator: " · "), at: NSPoint(x: 12, y: 8), width: contentWidth, font: .systemFont(ofSize: 11), color: .secondaryLabelColor)
+        layout.drawGlyphs(forGlyphRange: glyphRange, at: NSPoint(x: rect.minX, y: rect.minY))
     }
 
-    private func drawString(_ string: String, at point: NSPoint, width: CGFloat, font: NSFont, color: NSColor, alignment: NSTextAlignment = .left) {
+    private func drawError(message: String, canRetry: Bool) {
+        drawString(
+            message,
+            at: NSPoint(x: Self.textInset, y: 11),
+            width: bounds.width - Self.textInset * 2,
+            font: .systemFont(ofSize: 13, weight: .medium),
+            color: .systemRed
+        )
+        drawString(
+            canRetry ? "R 重试 · Esc 取消" : "Esc 取消",
+            at: NSPoint(x: Self.textInset, y: 35),
+            width: bounds.width - Self.textInset * 2,
+            font: .systemFont(ofSize: 11),
+            color: .secondaryLabelColor
+        )
+    }
+
+    private func drawString(
+        _ string: String,
+        at point: NSPoint,
+        width: CGFloat,
+        font: NSFont,
+        color: NSColor,
+        alignment: NSTextAlignment = .left
+    ) {
         let paragraph = NSMutableParagraphStyle()
         paragraph.alignment = alignment
         paragraph.lineBreakMode = .byTruncatingTail
@@ -245,6 +269,9 @@ final class PreviewCanvasView: NSView {
             .foregroundColor: color,
             .paragraphStyle: paragraph,
         ])
-        text.draw(with: NSRect(x: point.x, y: point.y, width: width, height: 18), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+        text.draw(
+            with: NSRect(x: point.x, y: point.y, width: width, height: 20),
+            options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine]
+        )
     }
 }
