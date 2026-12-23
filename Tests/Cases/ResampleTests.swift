@@ -142,6 +142,47 @@ enum ResampleTests {
                 expectEqual(limitCount, 1, "limit callback fires once")
                 expect(Log.shared.recentEvents().contains { $0.name == "audio_buffer_limit_reached" }, "overflow logged")
             },
+            TestCase("AudioCaptureFormat.prefersHardwareFormatOverClientDefault") {
+                // AirPods Pro input: hardware is 24 kHz mono, while the HAL unit reports a
+                // canonical 44.1 kHz stereo format on the client side. Using 44.1k/2 makes
+                // AudioUnitRender fail, so the hardware format must win.
+                let airpods = AudioCaptureFormat.resolve(
+                    hardwareRate: 24000,
+                    hardwareChannels: 1,
+                    fallbackRate: 44100,
+                    fallbackChannels: 2
+                )
+                expectEqual(airpods, AudioCaptureFormat(sampleRate: 24000, channelCount: 1))
+                let builtIn = AudioCaptureFormat.resolve(
+                    hardwareRate: 48000,
+                    hardwareChannels: 2,
+                    fallbackRate: nil,
+                    fallbackChannels: 0
+                )
+                expectEqual(builtIn, AudioCaptureFormat(sampleRate: 48000, channelCount: 2))
+                let fallback = AudioCaptureFormat.resolve(
+                    hardwareRate: 0,
+                    hardwareChannels: 0,
+                    fallbackRate: 16000,
+                    fallbackChannels: 3
+                )
+                expectEqual(fallback, AudioCaptureFormat(sampleRate: 16000, channelCount: 3))
+                let clamped = AudioCaptureFormat.resolve(
+                    hardwareRate: 48000,
+                    hardwareChannels: 32,
+                    fallbackRate: nil,
+                    fallbackChannels: 0
+                )
+                expectEqual(clamped, AudioCaptureFormat(sampleRate: 48000, channelCount: 16))
+                expectEqual(
+                    AudioCaptureFormat.resolve(hardwareRate: .nan, hardwareChannels: 0, fallbackRate: nil, fallbackChannels: 0),
+                    nil
+                )
+                expectEqual(
+                    AudioCaptureFormat.resolve(hardwareRate: 48000, hardwareChannels: 0, fallbackRate: nil, fallbackChannels: 0),
+                    nil
+                )
+            },
         ]
     }
 }

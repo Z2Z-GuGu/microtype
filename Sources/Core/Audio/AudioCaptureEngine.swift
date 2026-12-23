@@ -100,6 +100,7 @@ private final class HALInputRenderer: @unchecked Sendable {
     private let storage: UnsafeMutablePointer<Float>
     private let ablRaw: UnsafeMutableRawPointer
     private let abl: UnsafeMutableAudioBufferListPointer
+    private var loggedFailureStatus: OSStatus?
 
     init(unit: AudioUnit, state: AudioTapState, channelCount: Int, maxFrames: Int) {
         self.unit = unit
@@ -141,7 +142,16 @@ private final class HALInputRenderer: @unchecked Sendable {
             )
         }
         let status = AudioUnitRender(unit, actionFlags, timestamp, 1, frames, abl.unsafeMutablePointer)
-        guard status == noErr else { return status }
+        guard status == noErr else {
+            if loggedFailureStatus != status {
+                loggedFailureStatus = status
+                Log.shared.event(.error, .audio, "audio_render_failed", fields: [
+                    ("status", String(status)),
+                    ("frames", String(frames)),
+                ])
+            }
+            return noErr
+        }
         if channelCount == 1 {
             state.handle(samples: Array(UnsafeBufferPointer(start: storage, count: count)))
         } else {
@@ -437,29 +447,36 @@ final class AudioCaptureEngine: AudioCapturing {
             return
         }
 
+        // The client side (output scope, bus 1) reports the unit's default canonical format
+        // (44.1 kHz stereo). The hardware input format lives on the input scope of the same bus
+        // and must drive the client format we install; a mismatch makes AudioUnitRender fail.
         var hardwareFormat = AudioStreamBasicDescription()
         var formatSize = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
         let formatStatus = AudioUnitGetProperty(
             unit,
             kAudioUnitProperty_StreamFormat,
-            kAudioUnitScope_Output,
+            kAudioUnitScope_Input,
             1,
             &hardwareFormat,
             &formatSize
         )
-        var sampleRate = formatStatus == noErr ? hardwareFormat.mSampleRate : 0
-        var channelCount = formatStatus == noErr ? Int(hardwareFormat.mChannelsPerFrame) : 0
-        if sampleRate <= 0 || !sampleRate.isFinite {
-            sampleRate = AudioDevices.nominalSampleRate(deviceID) ?? 0
-        }
-        if channelCount <= 0 {
-            channelCount = AudioDevices.inputChannelCount(deviceID)
-        }
-        guard sampleRate > 0, channelCount > 0 else {
+        let fallbackRate = formatStatus == noErr && hardwareFormat.mSampleRate > 0 && hardwareFormat.mSampleRate.isFinite
+            ? nil
+            : AudioDevices.nominalSampleRate(deviceID)
+        let fallbackChannels = formatStatus == noErr && hardwareFormat.mChannelsPerFrame > 0
+            ? 0
+            : AudioDevices.inputChannelCount(deviceID)
+        guard let resolved = AudioCaptureFormat.resolve(
+            hardwareRate: formatStatus == noErr ? hardwareFormat.mSampleRate : 0,
+            hardwareChannels: formatStatus == noErr ? Int(hardwareFormat.mChannelsPerFrame) : 0,
+            fallbackRate: fallbackRate,
+            fallbackChannels: fallbackChannels
+        ) else {
             abort(.noInputDevice)
             return
         }
-        channelCount = min(channelCount, 16)
+        let sampleRate = resolved.sampleRate
+        let channelCount = resolved.channelCount
 
         var clientFormat = AudioStreamBasicDescription(
             mSampleRate: sampleRate,

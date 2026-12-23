@@ -158,3 +158,29 @@ enum AudioDevices {
         return list.reduce(0) { $0 + Int($1.mNumberChannels) }
     }
 }
+
+/// Resolved input format for a HAL capture unit. The HAL input unit reports the real hardware
+/// format on `kAudioUnitScope_Input` bus 1; the default format on the client (output) side of that
+/// bus is canonical 44.1 kHz stereo, and using that against a Bluetooth device (e.g. 24 kHz mono)
+/// makes `AudioUnitRender` fail with `paramErr` so every recording ends up empty.
+struct AudioCaptureFormat: Equatable, Sendable {
+    let sampleRate: Double
+    let channelCount: Int
+
+    static func resolve(
+        hardwareRate: Double,
+        hardwareChannels: Int,
+        fallbackRate: Double?,
+        fallbackChannels: Int
+    ) -> AudioCaptureFormat? {
+        var rate = hardwareRate
+        if !(rate > 0) || !rate.isFinite {
+            rate = fallbackRate ?? 0
+        }
+        guard rate > 0, rate.isFinite else { return nil }
+        var channels = hardwareChannels
+        if channels <= 0 { channels = fallbackChannels }
+        guard channels > 0 else { return nil }
+        return AudioCaptureFormat(sampleRate: rate, channelCount: min(channels, 16))
+    }
+}
