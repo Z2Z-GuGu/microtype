@@ -65,6 +65,19 @@ enum AppPlumbingTests {
                 expectEqual(NSStringFromSelector(menu.items[2].action!), "quitFromMenu:")
             },
 
+            TestCase("SystemSettingsLinks.pointToExactPrivacyPanes") {
+                expectEqual(
+                    SystemSettingsLinks.inputMonitoring,
+                    "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent"
+                )
+                expectEqual(
+                    SystemSettingsLinks.microphone,
+                    "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
+                )
+                expect(URL(string: SystemSettingsLinks.inputMonitoring) != nil)
+                expect(URL(string: SystemSettingsLinks.microphone) != nil)
+            },
+
             TestCase("AudioTap.callbackFromRenderThreadDoesNotAssertMainActor") {
                 let probe = TapProbe()
                 let state = AudioTapState(

@@ -681,6 +681,7 @@ final class DebugPageController: NSObject, SettingsPageController {
     private let monitorLabel = NSTextField(labelWithString: "")
     private let eventsTextView = NSTextView()
     private var refreshTimer: Timer?
+    private var activeObserver: NSObjectProtocol?
 
     override init() {
         enabledCheck = form.checkbox("启用调试日志", on: false, x: 16, y: 16, width: 180)
@@ -741,10 +742,22 @@ final class DebugPageController: NSObject, SettingsPageController {
     }
 
     private func startTimer() {
-        guard refreshTimer == nil else { return }
-        refreshTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                self?.refreshEvents()
+        if refreshTimer == nil {
+            refreshTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+                Task { @MainActor in
+                    self?.refreshEvents()
+                }
+            }
+        }
+        if activeObserver == nil {
+            activeObserver = NotificationCenter.default.addObserver(
+                forName: NSApplication.didBecomeActiveNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor in
+                    self?.permissionsMayHaveChanged()
+                }
             }
         }
     }
@@ -752,6 +765,23 @@ final class DebugPageController: NSObject, SettingsPageController {
     func stopTimer() {
         refreshTimer?.invalidate()
         refreshTimer = nil
+        if let activeObserver {
+            NotificationCenter.default.removeObserver(activeObserver)
+            self.activeObserver = nil
+        }
+    }
+
+    /// Re-checks TCC after the user returns from System Settings and re-enables hold detection
+    /// as soon as Input Monitoring is granted.
+    private func permissionsMayHaveChanged() {
+        let wasGranted = CGPreflightListenEventAccess()
+        refreshPermissions()
+        if CGPreflightListenEventAccess() {
+            AppRuntime.shared.refreshHoldMonitorIfActive()
+            if !wasGranted {
+                showSettingsStatus(statusLabel, message: "输入监控已授权，长按检测已恢复", isError: false)
+            }
+        }
     }
 
     private func collect() throws -> DebugConfig {
@@ -803,7 +833,7 @@ final class DebugPageController: NSObject, SettingsPageController {
         let mic = AVCaptureDevice.authorizationStatus(for: .audio)
         micLabel.stringValue = "麦克风：\(permissionDescription(mic))"
         let monitor = CGPreflightListenEventAccess()
-        monitorLabel.stringValue = monitor ? "输入监控：已授权" : "输入监控：未授权（已降级为 F5 两段式）"
+        monitorLabel.stringValue = monitor ? "输入监控：已授权" : "输入监控：未授权（点右侧按钮请求）"
     }
 
     private func requestMicrophone() {
@@ -813,7 +843,7 @@ final class DebugPageController: NSObject, SettingsPageController {
                 Task { @MainActor in self.refreshPermissions() }
             }
         default:
-            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") {
+            if let url = URL(string: SystemSettingsLinks.microphone) {
                 NSWorkspace.shared.open(url)
             }
         }
@@ -822,10 +852,35 @@ final class DebugPageController: NSObject, SettingsPageController {
 
     private func requestInputMonitoring() {
         if !CGPreflightListenEventAccess() {
+            NSApp.activate(ignoringOtherApps: true)
             _ = CGRequestListenEventAccess()
         }
         refreshPermissions()
         AppRuntime.shared.refreshHoldMonitorIfActive()
+        guard !CGPreflightListenEventAccess() else {
+            showSettingsStatus(statusLabel, message: "输入监控已授权，长按检测已启用", isError: false)
+            return
+        }
+        // The TCC alert only appears once per install; after a denial (or for a dev build
+        // that the pane has not listed yet) the request API returns silently. Open the exact
+        // pane so the user can switch Microtype on, or add it with "+" if it is missing.
+        showSettingsStatus(
+            statusLabel,
+            message: "请在「输入监控」里打开 Microtype；列表没有就点 + 添加 ~/Library/Input Methods/Microtype.app",
+            isError: true
+        )
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            if !CGPreflightListenEventAccess() {
+                openInputMonitoringSettings()
+            }
+        }
+    }
+
+    private func openInputMonitoringSettings() {
+        if let url = URL(string: SystemSettingsLinks.inputMonitoring) {
+            NSWorkspace.shared.open(url)
+        }
     }
 
     private func openLogDirectory() {

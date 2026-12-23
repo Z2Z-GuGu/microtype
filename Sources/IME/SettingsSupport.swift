@@ -46,6 +46,12 @@ struct SettingsValidationError: Error {
     let message: String
 }
 
+/// Deep links to the exact Privacy & Security panes used by the debug page.
+enum SystemSettingsLinks {
+    static let microphone = "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
+    static let inputMonitoring = "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent"
+}
+
 @MainActor
 func requireInt(_ field: NSTextField, _ name: String, min: Int? = nil, max: Int? = nil) throws -> Int {
     let raw = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)

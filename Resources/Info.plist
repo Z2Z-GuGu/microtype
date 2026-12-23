@@ -24,6 +24,8 @@
 	<string>13.0</string>
 	<key>LSUIElement</key>
 	<true/>
+	<key>TICapsLockLanguageSwitchCapable</key>
+	<true/>
 	<key>LSBackgroundOnly</key>
 	<false/>
 	<key>NSHighResolutionCapable</key>

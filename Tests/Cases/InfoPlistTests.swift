@@ -18,6 +18,11 @@ enum InfoPlistTests {
                 expect(NSClassFromString("MicrotypeInputController") != nil, "controller class must be visible to IMK by its ObjC name")
                 expectEqual(plist["LSUIElement"] as? Bool, true)
                 expect((plist["LSBackgroundOnly"] as? Bool) != true, "UI input method must not be background-only")
+                expectEqual(
+                    plist["TICapsLockLanguageSwitchCapable"] as? Bool,
+                    true,
+                    "without this key macOS ignores Caps Lock and keeps toggling uppercase instead of switching to ABC"
+                )
                 let repertoire = plist["tsInputMethodCharacterRepertoireKey"] as? [String] ?? []
                 expect(repertoire.contains("Hans"), "Chinese input must be discoverable under Simplified Chinese")
                 expect(repertoire.contains("Latn"))

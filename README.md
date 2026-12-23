@@ -10,7 +10,7 @@ scripts/install-dev.sh    # 拷贝到 ~/Library/Input Methods/
 ```
 
 1. 系统设置 → 键盘 → 输入法 → 编辑 → 添加 **Microtype**（在「简体中文」分类下；列表不出现则先关闭重开系统设置，或注销重登）。
-2. 切到 Microtype 输入源，按 `v`（或点菜单栏输入法下拉列表里的「Microtype 设置…」）打开配置窗口，填写 ASR / LLM 的 `base_url`、`model`、`api_key` 并点"测试"；在「调试」页点「请求麦克风」「请求输入监控」完成授权。
+2. 切到 Microtype 输入源，按 `v`（或点菜单栏输入法下拉列表里的「Microtype 设置…」）打开配置窗口，填写 ASR / LLM 的 `base_url`、`model`、`api_key` 并点"测试"；在「调试」页点「请求麦克风」「请求输入监控」完成授权（输入监控未授权时会自动打开系统设置对应面板，打开 Microtype 开关后切回设置窗口即自动刷新状态）。
 3. 在 Notes / 浏览器文本框 / Slack / VS Code / Terminal 中：按住 Shift 说话 → 松开 → 空格提交。
 
 退出或再次打开设置：切到 Microtype 输入源，点菜单栏输入法下拉列表中的「Microtype 设置…」或「退出 Microtype」；也可在终端执行 `killall Microtype`。
@@ -43,6 +43,11 @@ scripts/package.sh                 # 生成 build/Microtype.dmg
   - 系统设置窗口会缓存输入源列表，安装后请关闭并重开「系统设置」；仍没有则注销重登。
   - bundle id 必须包含 `.inputmethod.` 段（当前为 `com.microtype.inputmethod.microtype`），否则 macOS 不会把应用登记为输入法。
 - 长按 Shift 没反应：系统设置 → 隐私与安全性 → 输入监控，允许 Microtype；不授权会自动降级为"按一下开始/再按一下结束"。
+  - 若「输入监控」列表里没有 Microtype：点列表左下角 `+`，按 `Cmd+Shift+G` 输入 `~/Library/Input Methods/Microtype.app` 添加后打开开关。
+  - 若之前误点过拒绝、不再弹窗：终端执行 `tccutil reset ListenEvent com.microtype.inputmethod.microtype`，再切回 Microtype（或重开设置）点「请求输入监控」。
+  - 授权后回到设置窗口，调试页会在应用重新激活时自动刷新为"已授权"并立即恢复长按检测；若仍显示未授权，退出并重新切换一次 Microtype 输入源。
+  - 开发期 ad-hoc 重编译会改变签名，系统可能要求重新授权。
+- 切到 Microtype 后按 Caps Lock 不能切回 ABC：确认 系统设置 → 键盘 → 输入法 → 编辑 中已勾选"使用大写锁定键切换 ABC 输入法"；安装包含 `TICapsLockLanguageSwitchCapable` 的新版本后需要**注销重登一次**（让系统输入法守护进程重建映射），之后短按 Caps Lock 切到 ABC、长按锁定大写。
 - 弹出"没有麦克风权限"且面板关不掉：说明当前不是以输入法身份激活却触发了录音（旧版本全局监听导致）。在输入法下拉列表里选「退出 Microtype」，或终端 `killall Microtype`；重新安装当前版本后，只有切到 Microtype 输入源时才会监听按键，按 `Esc` 或切走输入源即可关闭面板。麦克风权限在设置 → 调试页点「请求麦克风」授权。
 - 识别失败：按 `v` 打开设置 → 调试页查看事件；必要时打开 `debug.toml` 的 `dump_http`，日志位于 `~/Library/Logs/Microtype`。
 - 密码输入框（安全输入）中不会录音，面板会提示。
