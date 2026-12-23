@@ -54,6 +54,21 @@ final class AppRuntime {
             secureInputProvider: { IsSecureEventInputEnabled() }
         ))
         self.pipeline = pipeline
+        panel.inputDeviceMenuProvider = { [weak configManager] in
+            let selected = configManager?.snapshot.general.inputDevice ?? ""
+            let choices = InputDeviceMenu.choices(devices: AudioDevices.listInputDevices(), selectedUID: selected)
+            return (choices, selected)
+        }
+        panel.onInputDeviceSelected = { uid in
+            let written = SettingsIO.updateInputDevice(uid: uid)
+            Log.shared.event(written ? .info : .error, .config, "panel_input_device_selected", fields: [
+                ("uid", uid),
+                ("ok", written ? "1" : "0"),
+            ])
+        }
+        panel.onOpenSettings = {
+            SettingsWindowController.shared.showSettings()
+        }
         holdMonitor.reconfigure(trigger: appliedTrigger, holdMs: appliedHoldMs)
         configManager.onChange = { [weak self] snapshot in
             self?.configurationChanged(snapshot)

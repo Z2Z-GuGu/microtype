@@ -64,9 +64,10 @@ enum PanelLayoutTests {
                 expectEqual(panel.level, .floating)
                 expect(panel.collectionBehavior.contains(.canJoinAllSpaces))
                 expect(panel.collectionBehavior.contains(.fullScreenAuxiliary))
-                expectEqual(panel.ignoresMouseEvents, true)
-                panel.show(mode: .recording(level: 0.4, duration: 1.2, partial: ""), at: cursor(700, 500))
-                expectEqual(panel.mode, .recording(level: 0.4, duration: 1.2, partial: ""))
+                expectEqual(panel.ignoresMouseEvents, true, "initial hidden panel is click-through")
+                panel.show(mode: .recording(level: 0.4, duration: 1.2, optimized: "", pending: "你好"), at: cursor(700, 500))
+                expectEqual(panel.mode, .recording(level: 0.4, duration: 1.2, optimized: "", pending: "你好"))
+                expectEqual(panel.ignoresMouseEvents, false, "recording panel accepts mic/gear clicks")
                 expect(panel.isVisible, "panel should be visible after show")
                 panel.hidePanel()
                 expectEqual(panel.mode, .hidden)
@@ -88,14 +89,17 @@ enum PanelLayoutTests {
                 expect(p.y >= screen1.minY + 8 && p.y + size.height <= screen1.maxY - 8, "must clamp on primary screen: \(p)")
             },
             TestCase("PanelMode.heightsAndEquality") {
-                expectEqual(PreviewMode.recording(level: 0.1, duration: 2, partial: "").panelHeight, 56)
-                expectEqual(PreviewMode.recording(level: 0.1, duration: 1, partial: "你好").panelHeight, 86)
+                expectEqual(PreviewMode.recording(level: 0.1, duration: 2, optimized: "", pending: "").panelHeight, 48)
+                expectEqual(PreviewMode.recording(level: 0.1, duration: 1, optimized: "", pending: "你好").panelHeight, 70)
                 expectEqual(PreviewMode.error(message: "x", canRetry: true, timings: PanelTimings()).panelHeight, 64)
                 expectEqual(PreviewMode.transcribing(asr: "", timings: PanelTimings()).panelHeight, 48)
                 expectEqual(PreviewMode.ready(asr: "你好", polished: nil, polishFailed: false, timings: PanelTimings()).panelHeight, 48)
                 let long = String(repeating: "好", count: 40)
                 expectEqual(PreviewMode.ready(asr: long, polished: nil, polishFailed: false, timings: PanelTimings()).panelHeight, 70)
+                let veryLong = String(repeating: "好", count: 80)
+                expect(PreviewMode.ready(asr: veryLong, polished: nil, polishFailed: false, timings: PanelTimings()).panelHeight > 70, "long text grows beyond two lines")
                 expectEqual(PreviewMode.ready(asr: "你好", polished: "你好", polishFailed: false, timings: PanelTimings()).panelHeight, 48)
+                expectEqual(PreviewMode.recording(level: 0.5, duration: 1, optimized: "你好", pending: "世界").panelHeight, 70)
             },
             TestCase("PanelMode.displayTextPrefersPolished") {
                 let timings = PanelTimings()

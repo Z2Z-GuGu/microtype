@@ -17,7 +17,7 @@ final class ConfigBox {
 final class FakePanel: PanelPresenting {
     enum Event: Equatable {
         case recording
-        case updateRecording(level: Float, duration: Double, partial: String)
+        case updateRecording(level: Float, duration: Double, optimized: String, pending: String)
         case transcribing(asr: String)
         case ready(asr: String, polished: String?, polishFailed: Bool)
         case error(message: String, canRetry: Bool)
@@ -27,6 +27,8 @@ final class FakePanel: PanelPresenting {
     private(set) var events: [Event] = []
     private(set) var visible = false
     private(set) var lastPartial: String = ""
+    private(set) var lastOptimized: String = ""
+    private(set) var lastPending: String = ""
 
     var last: Event? { events.last }
 
@@ -57,12 +59,16 @@ final class FakePanel: PanelPresenting {
     func showRecording(level: Float, duration: Double, at cursorRect: NSRect?) {
         visible = true
         lastPartial = ""
+        lastOptimized = ""
+        lastPending = ""
         events.append(.recording)
     }
 
-    func updateRecording(level: Float, duration: Double, partial: String) {
-        lastPartial = partial
-        events.append(.updateRecording(level: level, duration: duration, partial: partial))
+    func updateRecording(level: Float, duration: Double, optimized: String, pending: String) {
+        lastOptimized = optimized
+        lastPending = pending
+        lastPartial = TextJoiner.joinPair(optimized, pending)
+        events.append(.updateRecording(level: level, duration: duration, optimized: optimized, pending: pending))
     }
 
     func showTranscribing(asr: String, timings: PanelTimings) {

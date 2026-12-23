@@ -4,7 +4,7 @@ import AppKit
 @MainActor
 protocol PanelPresenting: AnyObject {
     func showRecording(level: Float, duration: Double, at cursorRect: NSRect?)
-    func updateRecording(level: Float, duration: Double, partial: String)
+    func updateRecording(level: Float, duration: Double, optimized: String, pending: String)
     func showTranscribing(asr: String, timings: PanelTimings)
     func showReady(asr: String, polished: String?, polishFailed: Bool, timings: PanelTimings)
     func showError(message: String, canRetry: Bool, timings: PanelTimings)
@@ -16,11 +16,11 @@ extension PreviewPanel: PanelPresenting {
         let existing = self.cursorRect
         let rect = cursorRect
             ?? ((existing.width > 0 || existing.height > 0) ? existing : CaretGeometry.mouseFallback())
-        show(mode: .recording(level: level, duration: duration, partial: ""), at: rect)
+        show(mode: .recording(level: level, duration: duration, optimized: "", pending: ""), at: rect)
     }
 
-    func updateRecording(level: Float, duration: Double, partial: String) {
-        update(mode: .recording(level: level, duration: duration, partial: partial))
+    func updateRecording(level: Float, duration: Double, optimized: String, pending: String) {
+        update(mode: .recording(level: level, duration: duration, optimized: optimized, pending: pending))
     }
 
     func showTranscribing(asr: String, timings: PanelTimings) {

@@ -56,9 +56,15 @@ enum HandlePolicyTests {
                 let ret = charEvent("\r", keyCode: KeyCode.returnKey)
                 let esc = charEvent("\u{1b}", keyCode: KeyCode.escape)
                 expectEqual(HandlePolicy.decide(event: a, state: .recording, bindings: bindings), .consume)
-                expectEqual(HandlePolicy.decide(event: space, state: .recording, bindings: bindings), .consume)
+                expectEqual(HandlePolicy.decide(event: space, state: .recording, bindings: bindings), .commitPartial)
                 expectEqual(HandlePolicy.decide(event: ret, state: .recording, bindings: bindings), .consume)
                 expectEqual(HandlePolicy.decide(event: esc, state: .recording, bindings: bindings), .cancel)
+            },
+            TestCase("HandlePolicy.repeatSpaceDuringRecordingIsSwallowed") {
+                let repeatSpace = KeyEvent(kind: .keyDown, keyCode: KeyCode.space, characters: " ", modifiers: [.shift], isRepeat: true)
+                expectEqual(HandlePolicy.decide(event: repeatSpace, state: .recording, bindings: bindings), .consume)
+                let shiftedSpace = KeyEvent(kind: .keyDown, keyCode: KeyCode.space, characters: " ", modifiers: [.shift])
+                expectEqual(HandlePolicy.decide(event: shiftedSpace, state: .recording, bindings: bindings), .commitPartial)
             },
             TestCase("HandlePolicy.readySpaceEnterEsc") {
                 let space = charEvent(" ", keyCode: KeyCode.space)

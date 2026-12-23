@@ -2,23 +2,30 @@ import AppKit
 
 /// Floating, non-activating panel shown next to the caret. It never becomes key window, so the
 /// target application keeps focus (Space/Enter/Esc are intercepted by the IME's `handle`).
+/// During recording the panel accepts clicks on the mic (input source menu) and gear (settings).
 @MainActor
 final class PreviewPanel: NSPanel {
     private(set) var mode: PreviewMode = .hidden
     private(set) var cursorRect: NSRect = .zero
     private let canvas: PreviewCanvasView
+
     /// Injectable for tests; defaults to the visible frames of all screens.
     var screenFramesProvider: () -> [NSRect] = {
         NSScreen.screens.map { $0.visibleFrame }
     }
+    /// Returns the popup items and current UID when the mic icon is clicked.
+    var inputDeviceMenuProvider: (() -> (choices: [InputDeviceChoice], selectedUID: String))?
+    var onInputDeviceSelected: ((String) -> Void)?
+    var onOpenSettings: (() -> Void)?
 
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 
     init() {
-        canvas = PreviewCanvasView(frame: NSRect(x: 0, y: 0, width: PanelLayout.panelWidth, height: 48))
+        let initialSize = PanelLayout.windowSize(contentHeight: PanelLayout.recordingHeaderHeight)
+        canvas = PreviewCanvasView(frame: NSRect(origin: .zero, size: initialSize))
         super.init(
-            contentRect: NSRect(x: 0, y: 0, width: PanelLayout.panelWidth, height: 48),
+            contentRect: NSRect(origin: .zero, size: initialSize),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: true
@@ -29,12 +36,14 @@ final class PreviewPanel: NSPanel {
         hidesOnDeactivate = false
         isOpaque = false
         backgroundColor = .clear
-        hasShadow = true
+        hasShadow = false
         ignoresMouseEvents = true
         becomesKeyOnlyIfNeeded = true
         isReleasedWhenClosed = false
         contentView = canvas
         canvas.panel = self
+        canvas.onMicClick = { [weak self] in self?.showInputDeviceMenu() }
+        canvas.onGearClick = { [weak self] in self?.onOpenSettings?() }
     }
 
     func show(mode: PreviewMode, at cursorRect: NSRect) {
@@ -59,149 +68,240 @@ final class PreviewPanel: NSPanel {
             orderOut(nil)
             return
         }
-        let size = NSSize(width: PanelLayout.panelWidth, height: newMode.panelHeight)
+        ignoresMouseEvents = !newMode.showsRecordingControls
+        let size = PanelLayout.windowSize(contentHeight: newMode.panelHeight)
         let origin = PanelLayout.origin(cursorRect: cursorRect, panelSize: size, screenFrames: screenFramesProvider())
         setFrame(NSRect(origin: origin, size: size), display: true)
         canvas.frame = NSRect(origin: .zero, size: size)
         canvas.mode = newMode
         canvas.needsDisplay = true
+        canvas.window?.invalidateCursorRects(for: canvas)
         if isVisible { orderFrontRegardless() }
+    }
+
+    private func showInputDeviceMenu() {
+        guard let provider = inputDeviceMenuProvider else { return }
+        let (choices, selectedUID) = provider()
+        let menu = NSMenu(title: "音频输入源")
+        for choice in choices {
+            let item = NSMenuItem(title: choice.title, action: #selector(chooseInputDevice(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = choice.uid
+            item.state = choice.uid == selectedUID ? .on : .off
+            menu.addItem(item)
+        }
+        let anchor = NSPoint(
+            x: PanelLayout.shadowInset + PanelControls.micIconRect.minX,
+            y: PanelLayout.shadowInset + PanelControls.micIconRect.maxY + 2
+        )
+        menu.popUp(positioning: nil, at: anchor, in: canvas)
+    }
+
+    @objc private func chooseInputDevice(_ sender: NSMenuItem) {
+        guard let uid = sender.representedObject as? String else { return }
+        onInputDeviceSelected?(uid)
     }
 }
 
-/// AppKit drawing for the single rounded text box: plain raw text (no background) and a wide
-/// light-green underlines (bottom 2/5 of the glyph line) once the LLM-polished text is shown.
+/// AppKit drawing for the rounded box:
+/// - recording: mic icon + 8-segment volume meter + gear icon on the first row; the text below
+///   shows the LLM-polished prefix with the light-green wide underline and the raw in-progress
+///   suffix ending in "_".
+/// - transcribing / ready / error: text-only box with the same thin border and soft shadow.
 @MainActor
 final class PreviewCanvasView: NSView {
     weak var panel: PreviewPanel?
     var mode: PreviewMode = .hidden {
-        didSet { needsDisplay = true }
+        didSet {
+            needsDisplay = true
+            window?.invalidateCursorRects(for: self)
+        }
     }
+    var onMicClick: (() -> Void)?
+    var onGearClick: (() -> Void)?
 
     /// #d8f999
     static let highlightColor = NSColor(srgbRed: 216.0 / 255.0, green: 249.0 / 255.0, blue: 153.0 / 255.0, alpha: 1.0)
-    private static let fontSize: CGFloat = 14
-    private static let textInset: CGFloat = 14
 
     override var isFlipped: Bool { true }
 
+    private var boxRect: NSRect {
+        bounds.insetBy(dx: PanelLayout.shadowInset, dy: PanelLayout.shadowInset)
+    }
+
+    private var boxSize: NSSize {
+        boxRect.size
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func mouseDown(with event: NSEvent) {
+        guard mode.showsRecordingControls else {
+            super.mouseDown(with: event)
+            return
+        }
+        let point = convert(event.locationInWindow, from: nil)
+        let boxPoint = NSPoint(
+            x: point.x - PanelLayout.shadowInset,
+            y: point.y - PanelLayout.shadowInset
+        )
+        switch PanelControls.control(at: boxPoint, boxSize: boxSize) {
+        case .mic:
+            onMicClick?()
+        case .settings:
+            onGearClick?()
+        case nil:
+            break
+        }
+    }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        guard mode.showsRecordingControls else { return }
+        let inset = PanelLayout.shadowInset
+        addCursorRect(PanelControls.micHitRect.offsetBy(dx: inset, dy: inset), cursor: .pointingHand)
+        addCursorRect(PanelControls.settingsHitRect(boxWidth: PanelLayout.panelWidth).offsetBy(dx: inset, dy: inset), cursor: .pointingHand)
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        guard mode != .hidden else { return }
+        drawBoxBackground(ctx: ctx)
+        ctx.saveGState()
+        ctx.translateBy(x: PanelLayout.shadowInset, y: PanelLayout.shadowInset)
         switch mode {
         case .hidden:
-            return
-        case .recording(let level, let duration, let partial):
-            drawRecording(level: level, duration: duration, partial: partial, ctx: ctx)
+            break
+        case .recording(let level, _, let optimized, let pending):
+            drawRecording(level: level, optimized: optimized, pending: pending)
         case .transcribing(let asr, _):
-            drawRoundedBackground(ctx: ctx)
-            drawTextBox(text: asr, highlighted: false, color: asr.isEmpty ? .secondaryLabelColor : .labelColor, maxLines: 2)
+            drawText(
+                optimized: "",
+                pending: asr,
+                showCursor: false,
+                highlightOptimized: false,
+                color: asr.isEmpty ? .secondaryLabelColor : .labelColor,
+                textRect: textRect(for: boxSize, topInset: 13)
+            )
         case .ready(let asr, let polished, let polishFailed, _):
-            drawRoundedBackground(ctx: ctx)
             let hasPolished = (polished?.isEmpty == false)
             let text = hasPolished ? (polished ?? asr) : asr
             let highlighted = hasPolished && !polishFailed && polished != asr
-            drawTextBox(text: text, highlighted: highlighted, color: .labelColor, maxLines: 2)
+            drawText(
+                optimized: highlighted ? text : "",
+                pending: highlighted ? "" : text,
+                showCursor: false,
+                highlightOptimized: highlighted,
+                color: .labelColor,
+                textRect: textRect(for: boxSize, topInset: 13)
+            )
         case .error(let message, let canRetry, _):
-            drawRoundedBackground(ctx: ctx)
             drawError(message: message, canRetry: canRetry)
         }
+        ctx.restoreGState()
     }
 
-    private func drawRoundedBackground(ctx: CGContext) {
-        let rect = bounds.insetBy(dx: 1, dy: 1)
-        let path = CGPath(roundedRect: rect, cornerWidth: 12, cornerHeight: 12, transform: nil)
+    // MARK: Background
+
+    private func drawBoxBackground(ctx: CGContext) {
+        let rect = boxRect.insetBy(dx: 0.5, dy: 0.5)
+        let path = CGPath(roundedRect: rect, cornerWidth: PanelLayout.cornerRadius, cornerHeight: PanelLayout.cornerRadius, transform: nil)
+
+        // Soft, shallow shadow.
+        ctx.saveGState()
+        ctx.setShadow(offset: CGSize(width: 0, height: 2), blur: 9, color: NSColor.black.withAlphaComponent(0.14).cgColor)
         ctx.addPath(path)
-        ctx.setFillColor(NSColor.windowBackgroundColor.withAlphaComponent(0.97).cgColor)
+        ctx.setFillColor(NSColor.windowBackgroundColor.cgColor)
         ctx.fillPath()
+        ctx.restoreGState()
+
+        // Thin border.
         ctx.addPath(path)
-        ctx.setStrokeColor(NSColor.separatorColor.cgColor)
-        ctx.setLineWidth(1)
+        ctx.setStrokeColor(NSColor.separatorColor.withAlphaComponent(0.55).cgColor)
+        ctx.setLineWidth(0.75)
         ctx.strokePath()
     }
 
-    private func drawRecording(level: Float, duration: Double, partial: String, ctx: CGContext) {
-        drawRoundedBackground(ctx: ctx)
+    // MARK: Recording state
 
-        let iconRect = NSRect(x: 14, y: 12, width: 20, height: 20)
-        if let image = NSImage(systemSymbolName: "mic.fill", accessibilityDescription: "录音") {
-            let tinted = NSImage(size: iconRect.size, flipped: false) { rect in
-                image.draw(in: rect)
-                NSColor.systemRed.set()
-                rect.fill(using: .sourceAtop)
-                return true
-            }
-            tinted.draw(in: iconRect)
-        } else {
-            NSColor.systemRed.setFill()
-            NSBezierPath(ovalIn: iconRect.insetBy(dx: 4, dy: 4)).fill()
-        }
+    private func drawRecording(level: Float, optimized: String, pending: String) {
+        // Mic icon (click opens the audio input source menu).
+        drawSymbol("mic.fill", in: PanelControls.micIconRect, color: .secondaryLabelColor, pointSize: 12, weight: .medium)
 
-        let segmentCount = 8
-        let segWidth: CGFloat = 10
-        let segGap: CGFloat = 3
-        let meterX: CGFloat = 42
-        let meterY: CGFloat = 16
+        // 8-segment volume meter.
         let clamped = max(0, min(1, level))
-        for index in 0..<segmentCount {
-            let fraction = CGFloat(index + 1) / CGFloat(segmentCount)
+        for index in 0..<PanelControls.segmentCount {
+            let fraction = CGFloat(index + 1) / CGFloat(PanelControls.segmentCount)
             let lit = fraction <= CGFloat(clamped) + 0.001
             let rect = NSRect(
-                x: meterX + CGFloat(index) * (segWidth + segGap),
-                y: meterY,
-                width: segWidth,
-                height: 12
+                x: PanelControls.meterStartX + CGFloat(index) * (PanelControls.segmentWidth + PanelControls.segmentGap),
+                y: PanelControls.meterY,
+                width: PanelControls.segmentWidth,
+                height: PanelControls.segmentHeight
             )
-            let color: NSColor = lit ? (index >= 6 ? .systemOrange : .systemGreen) : .quaternaryLabelColor
+            let color: NSColor = lit ? .systemGreen : .quaternaryLabelColor
             color.setFill()
-            NSBezierPath(roundedRect: rect, xRadius: 2.5, yRadius: 2.5).fill()
+            NSBezierPath(roundedRect: rect, xRadius: 3, yRadius: 3).fill()
         }
 
-        drawString(
-            String(format: "录音 %.1fs", duration),
-            at: NSPoint(x: 150, y: 13),
-            width: 140,
-            font: .monospacedDigitSystemFont(ofSize: 12, weight: .medium),
-            color: .labelColor
-        )
-        drawString(
-            "松开结束",
-            at: NSPoint(x: bounds.width - 86, y: 14),
-            width: 72,
-            font: .systemFont(ofSize: 11),
+        // Settings gear at top-right.
+        drawSymbol(
+            "gearshape",
+            in: PanelControls.settingsIconRect(boxWidth: boxSize.width),
             color: .secondaryLabelColor,
-            alignment: .right
+            pointSize: 12,
+            weight: .regular
         )
 
-        if !partial.isEmpty {
-            drawTextBox(
-                text: partial,
-                highlighted: false,
-                color: .labelColor,
-                maxLines: 2,
-                textRect: NSRect(x: Self.textInset, y: 38, width: bounds.width - Self.textInset * 2, height: 40)
-            )
-        }
+        let combined = TextJoiner.joinPair(optimized, pending)
+        guard !combined.isEmpty else { return }
+        let availableHeight = boxSize.height - 38 - 8
+        let drawRect = NSRect(
+            x: PanelLayout.textInset,
+            y: 38,
+            width: boxSize.width - PanelLayout.textInset * 2,
+            height: max(20, availableHeight)
+        )
+        drawText(
+            optimized: optimized,
+            pending: pending,
+            showCursor: true,
+            highlightOptimized: !optimized.isEmpty,
+            color: .labelColor,
+            textRect: drawRect
+        )
     }
 
-    private func drawTextBox(
-        text: String,
-        highlighted: Bool,
-        color: NSColor,
-        maxLines: Int,
-        textRect: NSRect? = nil
-    ) {
-        guard !text.isEmpty else { return }
-        let rect = textRect ?? NSRect(
-            x: Self.textInset,
-            y: 13,
-            width: bounds.width - Self.textInset * 2,
-            height: bounds.height - 26
+    // MARK: Text rendering
+
+    private func textRect(for size: NSSize, topInset: CGFloat) -> NSRect {
+        NSRect(
+            x: PanelLayout.textInset,
+            y: topInset,
+            width: size.width - PanelLayout.textInset * 2,
+            height: max(20, size.height - topInset * 2)
         )
-        let font = NSFont.systemFont(ofSize: Self.fontSize, weight: .regular)
+    }
+
+    /// Draws `optimized` (with the light-green bottom-2/5 band) followed by `pending` plain,
+    /// optionally appending the "_" typing cursor.
+    private func drawText(
+        optimized: String,
+        pending: String,
+        showCursor: Bool,
+        highlightOptimized: Bool,
+        color: NSColor,
+        textRect rect: NSRect
+    ) {
+        let combined = TextJoiner.joinPair(optimized, pending)
+        let shown = combined + (showCursor ? "_" : "")
+        guard !shown.isEmpty else { return }
+
+        let font = NSFont.systemFont(ofSize: PanelLayout.textFontSize, weight: .regular)
         let paragraph = NSMutableParagraphStyle()
-        paragraph.lineBreakMode = .byTruncatingTail
+        paragraph.lineBreakMode = .byWordWrapping
         paragraph.lineSpacing = 3
-        let attributed = NSAttributedString(string: text, attributes: [
+        let attributed = NSAttributedString(string: shown, attributes: [
             .font: font,
             .foregroundColor: color,
             .paragraphStyle: paragraph,
@@ -211,43 +311,63 @@ final class PreviewCanvasView: NSView {
         let layout = NSLayoutManager()
         let container = NSTextContainer(size: NSSize(width: rect.width, height: rect.height))
         container.lineFragmentPadding = 0
-        container.maximumNumberOfLines = maxLines
-        container.lineBreakMode = .byTruncatingTail
+        container.maximumNumberOfLines = PanelLayout.maxTextLines
+        container.lineBreakMode = .byWordWrapping
         layout.addTextContainer(container)
         storage.addLayoutManager(layout)
         layout.ensureLayout(for: container)
         let glyphRange = layout.glyphRange(for: container)
         guard glyphRange.length > 0 else { return }
 
-        if highlighted {
-            Self.highlightColor.setFill()
-            layout.enumerateLineFragments(forGlyphRange: glyphRange) { _, usedRect, _, _, _ in
-                // Wide underline: a background band covering the bottom 2/5 of the text line.
-                let bandHeight = usedRect.height * 0.4
-                let band = NSRect(
-                    x: rect.minX + usedRect.minX,
-                    y: rect.minY + usedRect.minY + usedRect.height - bandHeight,
-                    width: usedRect.width,
-                    height: bandHeight
-                )
-                NSBezierPath(roundedRect: band, xRadius: 1.5, yRadius: 1.5).fill()
+        if highlightOptimized && !optimized.isEmpty {
+            let characterLength = min((optimized as NSString).length, (combined as NSString).length)
+            if characterLength > 0 {
+                let characterRange = NSRange(location: 0, length: characterLength)
+                let highlightGlyphs = layout.glyphRange(forCharacterRange: characterRange, actualCharacterRange: nil)
+                Self.highlightColor.setFill()
+                layout.enumerateLineFragments(forGlyphRange: highlightGlyphs) { _, _, _, lineGlyphRange, _ in
+                    let intersection = NSIntersectionRange(lineGlyphRange, highlightGlyphs)
+                    guard intersection.length > 0 else { return }
+                    let glyphBox = layout.boundingRect(forGlyphRange: intersection, in: container)
+                    let bandHeight = glyphBox.height * 0.4
+                    let band = NSRect(
+                        x: rect.minX + glyphBox.minX,
+                        y: rect.minY + glyphBox.minY + glyphBox.height - bandHeight,
+                        width: glyphBox.width,
+                        height: bandHeight
+                    )
+                    NSBezierPath(roundedRect: band, xRadius: 1.5, yRadius: 1.5).fill()
+                }
             }
         }
         layout.drawGlyphs(forGlyphRange: glyphRange, at: NSPoint(x: rect.minX, y: rect.minY))
     }
 
+    private func drawSymbol(_ name: String, in rect: NSRect, color: NSColor, pointSize: CGFloat, weight: NSFont.Weight) {
+        guard let symbol = NSImage(systemSymbolName: name, accessibilityDescription: nil) else { return }
+        let configuration = NSImage.SymbolConfiguration(pointSize: pointSize, weight: weight)
+        let image = symbol.withSymbolConfiguration(configuration) ?? symbol
+        let tinted = NSImage(size: rect.size, flipped: false) { drawRect in
+            image.draw(in: drawRect)
+            color.set()
+            drawRect.fill(using: .sourceAtop)
+            return true
+        }
+        tinted.draw(in: rect)
+    }
+
     private func drawError(message: String, canRetry: Bool) {
         drawString(
             message,
-            at: NSPoint(x: Self.textInset, y: 11),
-            width: bounds.width - Self.textInset * 2,
+            at: NSPoint(x: PanelLayout.textInset, y: 11),
+            width: boxSize.width - PanelLayout.textInset * 2,
             font: .systemFont(ofSize: 13, weight: .medium),
             color: .systemRed
         )
         drawString(
             canRetry ? "R 重试 · Esc 取消" : "Esc 取消",
-            at: NSPoint(x: Self.textInset, y: 35),
-            width: bounds.width - Self.textInset * 2,
+            at: NSPoint(x: PanelLayout.textInset, y: 35),
+            width: boxSize.width - PanelLayout.textInset * 2,
             font: .systemFont(ofSize: 11),
             color: .secondaryLabelColor
         )

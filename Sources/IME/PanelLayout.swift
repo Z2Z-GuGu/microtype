@@ -9,7 +9,9 @@ struct PanelTimings: Equatable, Sendable {
 
 enum PreviewMode: Equatable, Sendable {
     case hidden
-    case recording(level: Float, duration: Double, partial: String)
+    /// Live recording: `optimized` is the LLM-polished prefix (green band), `pending` is the
+    /// raw unoptimized in-progress text (plain, followed by a "_" cursor).
+    case recording(level: Float, duration: Double, optimized: String, pending: String)
     case transcribing(asr: String, timings: PanelTimings)
     case ready(asr: String, polished: String?, polishFailed: Bool, timings: PanelTimings)
     case error(message: String, canRetry: Bool, timings: PanelTimings)
@@ -20,8 +22,8 @@ enum PreviewMode: Equatable, Sendable {
         switch self {
         case .hidden:
             return ""
-        case .recording(_, _, let partial):
-            return partial
+        case .recording(_, _, let optimized, let pending):
+            return TextJoiner.joinPair(optimized, pending)
         case .transcribing(let asr, _):
             return asr
         case .ready(let asr, let polished, _, _):
@@ -32,12 +34,21 @@ enum PreviewMode: Equatable, Sendable {
         }
     }
 
+    /// Only recording shows the mic / meter / settings header and accepts mouse clicks.
+    var showsRecordingControls: Bool {
+        if case .recording = self { return true }
+        return false
+    }
+
     var panelHeight: CGFloat {
         switch self {
         case .hidden:
             return 0
-        case .recording(_, _, let partial):
-            return partial.isEmpty ? 56 : 86
+        case .recording(_, _, let optimized, let pending):
+            let text = TextJoiner.joinPair(optimized, pending)
+            guard !text.isEmpty else { return PanelLayout.recordingHeaderHeight }
+            let lines = Self.estimatedLineCount(text + "_")
+            return PanelLayout.recordingHeaderHeight + CGFloat(lines) * PanelLayout.textLineHeight
         case .transcribing(let asr, _):
             return Self.textPanelHeight(asr)
         case .ready(let asr, let polished, _, _):
@@ -49,25 +60,27 @@ enum PreviewMode: Equatable, Sendable {
     }
 
     static func textPanelHeight(_ text: String) -> CGFloat {
-        guard !text.isEmpty else { return 48 }
-        return estimatedLineCount(text) <= 1 ? 48 : 70
+        guard !text.isEmpty else { return PanelLayout.textBaseHeight }
+        let lines = estimatedLineCount(text)
+        return PanelLayout.textBaseHeight + CGFloat(lines - 1) * PanelLayout.textLineHeight
     }
 
-    /// Rough line estimate matching the 14 pt font in the 380 pt wide panel (24.5 CJK units
-    /// per line, max two lines drawn). Used only to pick the panel height.
+    /// Rough line estimate matching the 14 pt font in the panel (24.5 CJK units per line,
+    /// capped at eight drawn lines). Used to grow the panel height with long text.
     static func estimatedLineCount(_ text: String) -> Int {
         var units: CGFloat = 0
         var lines = 1
+        let maxLines = PanelLayout.maxTextLines
         for character in text {
             if character == "\n" {
-                if lines < 2 { lines += 1 }
+                if lines < maxLines { lines += 1 }
                 units = 0
                 continue
             }
             let scalar = character.unicodeScalars.first?.value ?? 0
             let width: CGFloat = scalar > 0x2E80 ? 1.0 : 0.56
-            if units + width > 24.5 {
-                if lines < 2 { lines += 1 }
+            if units + width > PanelLayout.cjkUnitsPerLine {
+                if lines < maxLines { lines += 1 }
                 units = width
             } else {
                 units += width
@@ -80,9 +93,27 @@ enum PreviewMode: Equatable, Sendable {
 /// Pure geometry: places the panel near the cursor, flipping above when there is no room below,
 /// clamping into the screen that contains the cursor.
 enum PanelLayout {
+    /// Width of the visible rounded box (excluding the transparent shadow padding).
     static let panelWidth: CGFloat = 380
+    /// Transparent padding around the box so the light shadow is not clipped by the window.
+    static let shadowInset: CGFloat = 10
+    static let cornerRadius: CGFloat = 12
     static let gap: CGFloat = 8
     static let margin: CGFloat = 8
+
+    static let textInset: CGFloat = 14
+    static let textFontSize: CGFloat = 14
+    static let textLineHeight: CGFloat = 22
+    static let textBaseHeight: CGFloat = 48
+    static let recordingHeaderHeight: CGFloat = 48
+    static let maxTextLines = 8
+    static let cjkUnitsPerLine: CGFloat = 24.5
+
+    static var windowWidth: CGFloat { panelWidth + shadowInset * 2 }
+
+    static func windowSize(contentHeight: CGFloat) -> NSSize {
+        NSSize(width: windowWidth, height: contentHeight + shadowInset * 2)
+    }
 
     static func origin(cursorRect: NSRect, panelSize: NSSize, screenFrames: [NSRect]) -> NSPoint {
         let rect = (cursorRect.origin.x.isFinite && cursorRect.origin.y.isFinite
@@ -121,5 +152,37 @@ enum PanelLayout {
 
     private static func area(_ rect: NSRect) -> CGFloat {
         rect.isNull ? 0 : rect.width * rect.height
+    }
+}
+
+/// Hit testing for the controls drawn inside the recording box (box-local, flipped coordinates).
+enum PanelControl: Equatable, Sendable {
+    case mic
+    case settings
+}
+
+enum PanelControls {
+    static let micIconRect = NSRect(x: 12, y: 12, width: 18, height: 18)
+    static let micHitRect = NSRect(x: 6, y: 6, width: 30, height: 30)
+    static let meterStartX: CGFloat = 40
+    static let meterY: CGFloat = 15
+    static let segmentWidth: CGFloat = 11
+    static let segmentHeight: CGFloat = 11
+    static let segmentGap: CGFloat = 4
+    static let segmentCount = 8
+    static let settingsIconSize: CGFloat = 18
+
+    static func settingsIconRect(boxWidth: CGFloat) -> NSRect {
+        NSRect(x: boxWidth - 12 - settingsIconSize, y: 12, width: settingsIconSize, height: settingsIconSize)
+    }
+
+    static func settingsHitRect(boxWidth: CGFloat) -> NSRect {
+        NSRect(x: boxWidth - 6 - 30, y: 6, width: 30, height: 30)
+    }
+
+    static func control(at point: NSPoint, boxSize: NSSize) -> PanelControl? {
+        if micHitRect.contains(point) { return .mic }
+        if settingsHitRect(boxWidth: boxSize.width).contains(point) { return .settings }
+        return nil
     }
 }

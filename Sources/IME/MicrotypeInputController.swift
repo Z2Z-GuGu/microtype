@@ -38,6 +38,9 @@ final class MicrotypeInputController: IMKInputController {
             case .commitEarlyRaw:
                 runtime.pipeline.commitEarlyRaw()
                 return true
+            case .commitPartial:
+                runtime.pipeline.commitPartialDuringRecording()
+                return true
             case .retry:
                 runtime.pipeline.retry()
                 return true

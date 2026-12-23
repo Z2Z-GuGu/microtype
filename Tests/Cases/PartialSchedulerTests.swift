@@ -139,7 +139,7 @@ enum PartialSchedulerTests {
                 expectEqual(h.panel.lastReady?.asr, "最终结果")
                 let leaked = h.panel.events.contains { event in
                     switch event {
-                    case .updateRecording(_, _, let partial): return partial == "过期的部分"
+                    case .updateRecording(_, _, let optimized, let pending): return optimized + pending == "过期的部分"
                     case .transcribing(let asr): return asr == "过期的部分"
                     case .ready(let asr, let polished, _): return asr == "过期的部分" || polished == "过期的部分"
                     default: return false

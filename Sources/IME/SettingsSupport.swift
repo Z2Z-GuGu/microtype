@@ -35,6 +35,22 @@ enum SettingsIO {
         if let text = readText(.debug), let value = ConfigCodec.parseDebug(text).value { snapshot.debug = value }
         return snapshot
     }
+
+    /// Updates only `input_device` in general.toml (used by the compact panel's mic menu).
+    @discardableResult
+    static func updateInputDevice(uid: String) -> Bool {
+        guard let original = readText(.general),
+              let old = ConfigCodec.parseGeneral(original).value else { return false }
+        var updated = old
+        updated.inputDevice = uid.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = SettingsWriteback.updateGeneral(original: original, old: old, new: updated)
+        do {
+            try writeText(.general, text)
+            return true
+        } catch {
+            return false
+        }
+    }
 }
 
 @MainActor

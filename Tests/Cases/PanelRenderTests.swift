@@ -25,23 +25,48 @@ enum PanelRenderTests {
                 expectEqual(greenPixelCount(failed), 0)
                 let transcribing = PreviewMode.transcribing(asr: "我们明天上午十点开会吧。", timings: timings)
                 expectEqual(greenPixelCount(transcribing), 0)
-                let recording = PreviewMode.recording(level: 0.5, duration: 1.0, partial: "我们明天上午十点开会吧。")
+                let recording = PreviewMode.recording(level: 0.5, duration: 1.0, optimized: "", pending: "我们明天上午十点开会吧。")
                 expectEqual(greenPixelCount(recording), 0)
                 expectEqual(bluePixelCount(recording), 0, "partial text no longer uses the old blue background")
             },
 
             TestCase("PanelRender.longPolishedTextWrapsToTwoLinesWithBand") {
-                let long = String(repeating: "我们明天上午十点开会吧。", count: 3)
+                let long = String(repeating: "我们明天上午十点开会吧。", count: 6)
                 let mode = PreviewMode.ready(asr: long, polished: long + "。", polishFailed: false, timings: PanelTimings())
-                expectEqual(mode.panelHeight, 70)
+                expect(mode.panelHeight > 70, "long text expands the panel")
                 expect(greenPixelCount(mode) > 1_000, "both lines should carry the highlight band")
+            },
+
+            TestCase("PanelRender.recordingShowsOnlyPolishedPrefixHighlighted") {
+                let mode = PreviewMode.recording(
+                    level: 0.5,
+                    duration: 1.0,
+                    optimized: "语音正在输入的文本",
+                    pending: "，呃，在 APP 聊天窗口"
+                )
+                let green = greenPixelCount(mode)
+                let fullGreen = greenPixelCount(PreviewMode.ready(
+                    asr: "语音正在输入的文本，呃，在 APP 聊天窗口",
+                    polished: "语音正在输入的文本，呃，在 APP 聊天窗口。",
+                    polishFailed: false,
+                    timings: PanelTimings()
+                ))
+                expect(green > 300, "polished prefix gets the #d8f999 band (green=\(green) full=\(fullGreen))")
+                let pendingOnly = PreviewMode.recording(
+                    level: 0.5,
+                    duration: 1.0,
+                    optimized: "",
+                    pending: "语音正在输入的文本，呃，在 APP 聊天窗口"
+                )
+                expectEqual(greenPixelCount(pendingOnly), 0, "unoptimized tail is plain")
+                expect(green < fullGreen, "only the optimized part is highlighted, not the tail (green=\(green) full=\(fullGreen))")
             },
         ]
     }
 
     @MainActor
     private static func render(_ mode: PreviewMode) -> NSBitmapImageRep? {
-        let size = NSSize(width: PanelLayout.panelWidth, height: mode.panelHeight)
+        let size = PanelLayout.windowSize(contentHeight: mode.panelHeight)
         let view = PreviewCanvasView(frame: NSRect(origin: .zero, size: size))
         view.mode = mode
         view.layoutSubtreeIfNeeded()

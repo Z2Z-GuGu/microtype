@@ -71,6 +71,9 @@ final class VoicePipeline {
     private var partialTask: Task<Void, Never>?
     private var partialScheduler: PartialScheduler?
     private var partialGeneration = 0
+    private var streaming = StreamingPolishState()
+    private var streamingPolishTask: Task<Void, Never>?
+    private var streamingGeneration = 0
 
     private var currentLevel: Float = 0
     private var recordStartTime: Double = 0
@@ -148,6 +151,7 @@ final class VoicePipeline {
 
         silenceGate = SilenceGate(config: snapshot.general)
         currentLevel = 0
+        streaming.reset()
         partialText = ""
         rawAsr = ""
         polishedText = nil
@@ -244,12 +248,11 @@ final class VoicePipeline {
                 let display = self.deps.replacer.apply(text, stage: .asr)
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !display.isEmpty else { return }
-                self.partialText = display
-                self.deps.panel.updateRecording(
-                    level: Self.normalizedLevel(self.currentLevel),
-                    duration: self.recordingElapsedMs / 1000.0,
-                    partial: display
-                )
+                let canPolish = self.streamingPolishAvailable(snapshot: snapshot)
+                self.streaming.ingest(transcript: display, allowSegmentation: canPolish)
+                self.partialText = self.streaming.remainingRaw
+                self.refreshRecordingPanel()
+                self.startNextStreamingPolishIfNeeded(snapshot: snapshot)
             } catch {
                 // Partial failures are silent; only the live preview is affected.
                 if !Task.isCancelled {
@@ -280,10 +283,21 @@ final class VoicePipeline {
         currentLevel = level
         guard machine.state == .recording else { return }
         let elapsed = recordingElapsedMs
-        deps.panel.updateRecording(level: Self.normalizedLevel(level), duration: elapsed / 1000.0, partial: partialText)
+        refreshRecordingPanel()
         if silenceGate?.update(db: level, nowMs: elapsed) == true {
             finishRecording(reason: "silence")
         }
+    }
+
+    private func refreshRecordingPanel() {
+        guard machine.state == .recording else { return }
+        let display = streaming.display
+        deps.panel.updateRecording(
+            level: Self.normalizedLevel(currentLevel),
+            duration: recordingElapsedMs / 1000.0,
+            optimized: display.optimized,
+            pending: display.pending
+        )
     }
 
     private func startTicker() {
@@ -300,7 +314,7 @@ final class VoicePipeline {
     private func tick() {
         guard machine.state == .recording else { return }
         let elapsed = recordingElapsedMs
-        deps.panel.updateRecording(level: Self.normalizedLevel(currentLevel), duration: elapsed / 1000.0, partial: partialText)
+        refreshRecordingPanel()
         let maxMs = Double(currentConfig.general.maxDurationS) * 1000.0
         if elapsed >= maxMs {
             finishRecording(reason: "max_duration")
@@ -314,6 +328,7 @@ final class VoicePipeline {
         tickerTask?.cancel()
         tickerTask = nil
         stopPartialLoop()
+        stopStreamingPolish()
         Signposts.shared.event("release")
         let result = deps.audio.stop()
         currentRecording = result
@@ -325,6 +340,7 @@ final class VoicePipeline {
             ("reason", reason),
         ])
         guard case .success = machine.transition(.release) else { return }
+        streaming.endLive()
         asrMs = nil
         llmFirstTokenMs = nil
         llmTotalMs = nil
@@ -386,13 +402,23 @@ final class VoicePipeline {
                 let ms = (deps.now() - requestStart) * 1000.0
                 let replaced = deps.replacer.apply(text, stage: .asr).trimmingCharacters(in: .whitespacesAndNewlines)
                 if replaced.isEmpty { throw AsrError.emptyResult }
+                let committed = streaming.committedSegments
+                let remainder = StreamingPolishState.remainder(of: replaced, committed: committed)
                 Signposts.shared.event("asr_first_char")
                 Signposts.shared.end("asr", signpost)
                 guard machine.state == .transcribing else { return }
                 asrMs = ms
-                rawAsr = replaced
+                if remainder.isEmpty && !committed.isEmpty {
+                    Log.shared.event(.info, .asr, "asr_final", fields: [
+                        ("chars", "0"),
+                        ("ms", String(format: "%.0f", ms)),
+                    ])
+                    finishPartiallyCommittedSession()
+                    return
+                }
+                rawAsr = remainder
                 Log.shared.event(.info, .asr, "asr_final", fields: [
-                    ("chars", String(replaced.count)),
+                    ("chars", String(remainder.count)),
                     ("ms", String(format: "%.0f", ms)),
                 ])
                 beginPolishingOrReady(snapshot: snapshot)
@@ -448,6 +474,82 @@ final class VoicePipeline {
         let language = snapshot.asr.language.isEmpty ? snapshot.general.language : snapshot.asr.language
         deps.panel.showTranscribing(asr: "", timings: timings())
         startFinalASR(language: language, autoRetries: 0)
+    }
+
+    // MARK: Live streaming LLM polish (during recording)
+
+    private func streamingPolishAvailable(snapshot: ConfigSnapshot) -> Bool {
+        guard deps.llm != nil else { return false }
+        return snapshot.llm.enabled && snapshot.llm.isConfigured()
+    }
+
+    private func startNextStreamingPolishIfNeeded(snapshot: ConfigSnapshot? = nil) {
+        guard machine.state == .recording, streamingPolishTask == nil else { return }
+        let snapshot = snapshot ?? currentConfig
+        guard let llm = deps.llm, streamingPolishAvailable(snapshot: snapshot) else { return }
+        guard let segment = streaming.nextPendingToPolish() else { return }
+        streamingGeneration += 1
+        let generation = streamingGeneration
+        streamingPolishTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.performStreamingPolish(segment: segment, generation: generation, snapshot: snapshot, llm: llm)
+        }
+    }
+
+    private func performStreamingPolish(
+        segment: PolishSegment,
+        generation: Int,
+        snapshot: ConfigSnapshot,
+        llm: LlmPolishing
+    ) async {
+        Log.shared.event(.info, .llm, "streaming_llm_request", fields: [
+            ("model", snapshot.llm.model),
+            ("chars", String(segment.raw.count)),
+        ])
+        do {
+            let returned = try await llm.polish(
+                text: segment.raw,
+                config: snapshot.llm,
+                dictionary: snapshot.replacements.dictionaryTerms,
+                onDelta: { _ in }
+            )
+            guard !Task.isCancelled, generation == streamingGeneration, machine.state == .recording else { return }
+            let trimmed = returned.trimmingCharacters(in: .whitespacesAndNewlines)
+            var polished = deps.replacer.apply(trimmed, stage: .llm).trimmingCharacters(in: .whitespacesAndNewlines)
+            if polished.isEmpty || Self.isPunctuationOnly(polished) {
+                polished = segment.raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            streaming.markPolished(id: segment.id, text: polished)
+            streamingPolishTask = nil
+            refreshRecordingPanel()
+            startNextStreamingPolishIfNeeded(snapshot: currentConfig)
+        } catch let error as LlmError where error == .cancelled {
+            if generation == streamingGeneration { streamingPolishTask = nil }
+        } catch is CancellationError {
+            if generation == streamingGeneration { streamingPolishTask = nil }
+        } catch {
+            guard !Task.isCancelled, generation == streamingGeneration else { return }
+            streamingPolishTask = nil
+            guard machine.state == .recording else { return }
+            let code = (error as? LlmError)?.logName ?? "unexpected"
+            Log.shared.event(.error, .llm, "streaming_llm_failed", fields: [("code", code)])
+            streaming.markFailed()
+            refreshRecordingPanel()
+        }
+    }
+
+    private func stopStreamingPolish() {
+        streamingGeneration += 1
+        streamingPolishTask?.cancel()
+        streamingPolishTask = nil
+    }
+
+    private func finishPartiallyCommittedSession() {
+        guard machine.state == .transcribing else { return }
+        _ = machine.transition(.cancel)
+        deps.panel.hide()
+        clearSession()
+        Log.shared.event(.info, .ime, "session_completed_partial_commit")
     }
 
     // MARK: LLM polish
@@ -571,6 +673,46 @@ final class VoicePipeline {
         commit(text: text, method: "space", earlyFromPolishing: false)
     }
 
+    /// Space during recording (live streaming polish):
+    /// - when at least one segment has finished LLM polishing, insert just that highlighted
+    ///   prefix and keep recording the rest;
+    /// - when nothing is polished yet (LLM failed or has not caught up), insert the whole
+    ///   uncommitted raw transcript and end the recording.
+    func commitPartialDuringRecording() {
+        guard machine.state == .recording else { return }
+        if let polished = streaming.takePolishedPrefix() {
+            Log.shared.event(.info, .ime, "partial_commit", fields: [
+                ("chars", String(polished.text.count)),
+                ("segments", String(polished.raws.count)),
+            ])
+            Log.shared.event(.info, .ime, "commit", fields: [
+                ("chars", String(polished.text.count)),
+                ("method", "space_partial"),
+                ("ms", "0"),
+            ])
+            enqueueCommit(text: polished.text, target: deps.clientProvider())
+            refreshRecordingPanel()
+            startNextStreamingPolishIfNeeded(snapshot: currentConfig)
+            return
+        }
+        let text = streaming.remainingRaw
+        guard !text.isEmpty else { return }
+        Log.shared.event(.info, .ime, "partial_commit", fields: [
+            ("chars", String(text.count)),
+            ("segments", "0"),
+        ])
+        cancelActiveWork(keepDucker: false)
+        _ = machine.transition(.cancel)
+        deps.panel.hide()
+        clearSession()
+        Log.shared.event(.info, .ime, "commit", fields: [
+            ("chars", String(text.count)),
+            ("method", "space_recording"),
+            ("ms", "0"),
+        ])
+        enqueueCommit(text: text, target: deps.clientProvider())
+    }
+
     func commitRaw() {
         guard machine.state == .ready else { return }
         let text = rawAsr
@@ -608,6 +750,8 @@ final class VoicePipeline {
             ("ms", String(format: "%.0f", totalMs)),
         ])
         Signposts.shared.event("commit")
+        stopStreamingPolish()
+        streaming.reset()
         rawAsr = ""
         polishedText = nil
         finalText = ""
@@ -616,9 +760,14 @@ final class VoicePipeline {
         partialText = ""
         lastFailureMessage = nil
         canRetryFromFailed = false
-        let target = deps.clientProvider()
-        commitTask?.cancel()
+        enqueueCommit(text: text, target: deps.clientProvider())
+    }
+
+    /// Serializes text insertions so a partial commit followed by another commit keeps order.
+    private func enqueueCommit(text: String, target: TextInserting?) {
+        let previous = commitTask
         commitTask = Task { @MainActor in
+            await previous?.value
             let outcome = await TextCommitter.commit(text: text, to: target)
             if outcome.chunks == 0 {
                 Log.shared.event(.warn, .ime, "commit_no_target", fields: [("chars", String(text.count))])
@@ -669,6 +818,7 @@ final class VoicePipeline {
         asrTask = nil
         polishTask?.cancel()
         polishTask = nil
+        stopStreamingPolish()
         if !keepDucker {
             deps.ducker.stopDuck()
         }
@@ -679,9 +829,12 @@ final class VoicePipeline {
         asrTask = nil
         polishTask?.cancel()
         polishTask = nil
+        stopStreamingPolish()
     }
 
     private func clearSession() {
+        stopStreamingPolish()
+        streaming.reset()
         partialText = ""
         currentLevel = 0
         rawAsr = ""
@@ -700,6 +853,7 @@ final class VoicePipeline {
     /// Awaits the currently spawned ASR / polish / commit work (used by tests and the flow selftest).
     func waitForCurrentWork() async {
         if let task = partialTask { await task.value }
+        if let task = streamingPolishTask { await task.value }
         if let task = asrTask { await task.value }
         if let task = polishTask { await task.value }
         if let task = commitTask { await task.value }

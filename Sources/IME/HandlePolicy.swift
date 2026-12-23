@@ -18,6 +18,7 @@ enum HandleAction: Equatable, Sendable {
     case commitPolished
     case commitRaw
     case commitEarlyRaw
+    case commitPartial
     case retry
 }
 
@@ -57,7 +58,9 @@ enum HandlePolicy {
             return .passThrough
 
         case .recording:
-            // Swallow everything while recording so typing does not interrupt dictation.
+            // Space commits the LLM-polished prefix (or all raw text when nothing is ready yet);
+            // everything else is swallowed so typing does not interrupt dictation.
+            if event.isSpace && !event.isRepeat { return .commitPartial }
             return .consume
 
         case .transcribing:
