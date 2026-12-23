@@ -152,7 +152,35 @@ final class AudioCaptureEngine: AudioCapturing {
         self.tapState = state
 
         let channelCount = max(1, Int(format.channelCount))
-        inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak state] buffer, _ in
+        inputNode.installTap(
+            onBus: 0,
+            bufferSize: 1024,
+            format: format,
+            block: Self.makeTapBlock(state: state, channelCount: channelCount)
+        )
+        installedTap = true
+        engine.prepare()
+        do {
+            try engine.start()
+        } catch {
+            inputNode.removeTap(onBus: 0)
+            installedTap = false
+            self.tapState = nil
+            throw AudioCaptureError.engineStartFailed(error.localizedDescription)
+        }
+        self.engine = engine
+        self.activeConfig = config
+    }
+
+    /// Builds the AVAudioEngine tap block in a nonisolated context. A closure written directly
+    /// inside this `@MainActor` class inherits main-actor isolation under Swift 6, and the
+    /// runtime executor assertion then traps on the CoreAudio render thread
+    /// (`_dispatch_assert_queue_fail` / SIGTRAP) the moment the first buffer arrives.
+    nonisolated static func makeTapBlock(
+        state: AudioTapState?,
+        channelCount: Int
+    ) -> (AVAudioPCMBuffer, AVAudioTime) -> Void {
+        return { [weak state] buffer, _ in
             guard let state, let channels = buffer.floatChannelData else { return }
             let frames = Int(buffer.frameLength)
             guard frames > 0 else { return }
@@ -172,18 +200,6 @@ final class AudioCaptureEngine: AudioCapturing {
             }
             state.handle(samples: mono)
         }
-        installedTap = true
-        engine.prepare()
-        do {
-            try engine.start()
-        } catch {
-            inputNode.removeTap(onBus: 0)
-            installedTap = false
-            self.tapState = nil
-            throw AudioCaptureError.engineStartFailed(error.localizedDescription)
-        }
-        self.engine = engine
-        self.activeConfig = config
     }
 
     private var defaultInputDeviceIDOverride: AudioDeviceID?

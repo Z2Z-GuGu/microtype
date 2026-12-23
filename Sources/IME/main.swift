@@ -41,11 +41,9 @@ Log.shared.event(.info, .ime, "app_started", fields: [
 
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
+app.mainMenu = AppMenu.makeMainMenu()
 let delegate = AppDelegate()
 app.delegate = delegate
-let statusBarController = MainActor.assumeIsolated {
-    StatusBarController()
-}
 MainActor.assumeIsolated {
     AppRuntime.shared.start()
 }

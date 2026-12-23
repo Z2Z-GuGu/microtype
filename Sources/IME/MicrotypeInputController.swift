@@ -66,6 +66,44 @@ final class MicrotypeInputController: IMKInputController {
         }
     }
 
+    /// Menu items shown under the input method's section of the system Input menu
+    /// (same place as other IMEs' settings/quit actions). No separate status bar item is needed.
+    override func menu() -> NSMenu! {
+        Self.makeInputMenu(target: self)
+    }
+
+    static func makeInputMenu(target: AnyObject?) -> NSMenu {
+        let menu = NSMenu(title: "Microtype")
+        let settings = NSMenuItem(
+            title: "Microtype 设置…",
+            action: #selector(openSettingsFromMenu(_:)),
+            keyEquivalent: ""
+        )
+        settings.target = target
+        menu.addItem(settings)
+        menu.addItem(.separator())
+        let quit = NSMenuItem(
+            title: "退出 Microtype",
+            action: #selector(quitFromMenu(_:)),
+            keyEquivalent: ""
+        )
+        quit.target = target
+        menu.addItem(quit)
+        return menu
+    }
+
+    @objc private func openSettingsFromMenu(_ sender: Any?) {
+        MainActor.assumeIsolated {
+            SettingsWindowController.shared.showSettings()
+        }
+    }
+
+    @objc private func quitFromMenu(_ sender: Any?) {
+        MainActor.assumeIsolated {
+            NSApp.terminate(nil)
+        }
+    }
+
     override func inputControllerWillClose() {
         MainActor.assumeIsolated {
             AppRuntime.shared.deactivate(client: nil)
