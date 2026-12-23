@@ -214,7 +214,10 @@ final class VoicePipeline {
         guard var scheduler = partialScheduler, scheduler.tick(nowMs: recordingElapsedMs) else { return }
         partialScheduler = scheduler
         let pcm = deps.audio.snapshotPCM()
-        guard !pcm.isEmpty else {
+        // Pure silence must never be uploaded: partial ASR would echo hallucinated filler text
+        // into the live preview while the user is only holding the key and not speaking yet.
+        guard !pcm.isEmpty,
+              AudioMath.hasSpeech(pcm: pcm, thresholdDb: Float(snapshot.general.silenceDb)) else {
             partialScheduler?.requestFinished()
             return
         }
@@ -349,6 +352,13 @@ final class VoicePipeline {
         startedAt: Double
     ) async {
         guard let recording else {
+            failASR(.emptyResult, allowManualRetry: false)
+            return
+        }
+        guard AudioMath.hasSpeech(pcm: recording.pcm, thresholdDb: Float(snapshot.general.silenceDb)) else {
+            Log.shared.event(.info, .asr, "asr_skipped_silence", fields: [
+                ("duration_ms", String(format: "%.0f", recording.durationMs)),
+            ])
             failASR(.emptyResult, allowManualRetry: false)
             return
         }

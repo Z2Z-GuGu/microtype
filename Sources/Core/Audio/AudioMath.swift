@@ -14,6 +14,33 @@ enum AudioMath {
         return Float(20.0 * log10(rms))
     }
 
+    /// True when at least one 20 ms frame of PCM16 audio reaches `thresholdDb` RMS.
+    /// Used to avoid uploading pure silence to the ASR service, where Whisper-like models
+    /// tend to hallucinate repeated filler words (e.g. "没有没有没有没有").
+    static func hasSpeech(
+        pcm: [Int16],
+        sampleRate: Double = RecordingBuffer.targetSampleRate,
+        thresholdDb: Float = -45,
+        frameMs: Double = 20
+    ) -> Bool {
+        guard !pcm.isEmpty else { return false }
+        let frameSize = max(1, Int(sampleRate * frameMs / 1000.0))
+        var index = 0
+        while index < pcm.count {
+            let end = min(pcm.count, index + frameSize)
+            var sum = 0.0
+            for i in index..<end {
+                let value = Double(pcm[i]) / 32768.0
+                sum += value * value
+            }
+            let rms = (sum / Double(end - index)).squareRoot()
+            let db: Float = rms <= 1e-7 ? -120 : Float(20.0 * log10(rms))
+            if db >= thresholdDb { return true }
+            index = end
+        }
+        return false
+    }
+
     /// Clamp to [-1, 1] and scale to signed 16-bit PCM.
     static func pcm16(_ samples: [Float]) -> [Int16] {
         var out = [Int16]()

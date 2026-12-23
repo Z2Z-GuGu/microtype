@@ -285,6 +285,11 @@ final class AsrPageController: NSObject, SettingsPageController {
                 self.testStatus.textColor = .systemRed
                 return
             }
+            guard AudioMath.hasSpeech(pcm: recording.pcm, thresholdDb: Float(general.silenceDb)) else {
+                self.testStatus.stringValue = "未检测到说话声，未发送给 ASR"
+                self.testStatus.textColor = .systemRed
+                return
+            }
             let wav = WavBuilder.build(pcm: recording.pcm)
             let started = Date()
             do {
