@@ -6,6 +6,23 @@ import AppKit
 /// opens the input source menu and the gear opens settings.
 @MainActor
 final class PreviewPanel: NSPanel {
+    /// Overlay behavior used while the panel is visible: every Space (including other apps'
+    /// full-screen Spaces) and above normal app content at `.screenSaver` level.
+    static let overlayBehavior: NSWindow.CollectionBehavior = [
+        .canJoinAllSpaces,
+        .canJoinAllApplications,
+        .fullScreenAuxiliary,
+        .ignoresCycle,
+    ]
+    /// Mutually exclusive with `.canJoinAllSpaces`. Used briefly when a previously ordered panel
+    /// is still bound to another Space, to pull it into the active one when ordered front.
+    static let activeSpaceBehavior: NSWindow.CollectionBehavior = [
+        .moveToActiveSpace,
+        .canJoinAllApplications,
+        .fullScreenAuxiliary,
+        .ignoresCycle,
+    ]
+
     private(set) var mode: PreviewMode = .hidden
     private(set) var cursorRect: NSRect = .zero
     private let canvas: PreviewCanvasView
@@ -39,13 +56,7 @@ final class PreviewPanel: NSPanel {
         // `.canJoinAllApplications` and `.fullScreenAuxiliary` stays visible over another app's
         // full-screen Space without forcing that app out of full screen.
         level = .screenSaver
-        collectionBehavior = [
-            .canJoinAllSpaces,
-            .canJoinAllApplications,
-            .fullScreenAuxiliary,
-            .stationary,
-            .ignoresCycle,
-        ]
+        collectionBehavior = Self.overlayBehavior
         hidesOnDeactivate = false
         isOpaque = false
         backgroundColor = .clear
@@ -103,11 +114,30 @@ final class PreviewPanel: NSPanel {
         }
         canvas.mode = newMode
         if !isVisible || force {
-            orderFrontRegardless()
+            orderFrontOnActiveSpace()
         }
         if oldMode == .hidden {
             canvas.window?.invalidateCursorRects(for: canvas)
             onVisibilityChange?(true)
+        }
+    }
+
+    /// Orders the panel front on the currently active Space.
+    ///
+    /// On macOS 26 a panel that was last ordered in while another desktop or full-screen Space
+    /// was active can stay bound to that Space even with `.canJoinAllSpaces`:
+    /// `orderFrontRegardless()` marks it visible, yet it never appears on the active Space.
+    /// `.moveToActiveSpace` pulls it into the current Space when ordered front, and cannot be
+    /// combined with `.canJoinAllSpaces`, so swap it in briefly and restore the overlay behavior.
+    private func orderFrontOnActiveSpace() {
+        let needsSpaceMove = !isOnActiveSpace
+        if needsSpaceMove {
+            collectionBehavior = Self.activeSpaceBehavior
+        }
+        orderFrontRegardless()
+        if needsSpaceMove {
+            collectionBehavior = Self.overlayBehavior
+            Log.shared.event(.info, .ime, "panel_space_rebound")
         }
     }
 

@@ -41,4 +41,5 @@ Issues found during development and fixed before the first release:
 - The settings window did not accept pasted text.
 - The ASR test action crashed.
 - Live polish sent a request for every partial transcript; requests are now coalesced and carry the full uncommitted text.
+- Preview panel not appearing while recording, ASR and LLM still ran. After switching desktop or full-screen Spaces, the panel window could remain bound to an earlier Space even though it was ordered front. It is now re-bound to the active Space whenever it is shown.
 - Window and caret trace issues where a stale client was reused after switching input source or focused window.
