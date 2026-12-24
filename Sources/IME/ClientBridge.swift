@@ -305,28 +305,34 @@ final class ClientBridge: TextInserting {
             let selected = input.selectedRange()
             selectedLocation = selected.location
             trace.append("imk=1 selected=\(NSStringFromRange(selected))")
-            imk: for index in Self.candidateIndices(selected: selected) {
-                let range = NSRange(location: index, length: 0)
-                let first = input.firstRect(forCharacterRange: range, actualRange: nil)
-                trace.append("firstRect[\(index)]=\(NSStringFromRect(first))")
-                if let rect = Self.usable(first, screenFrames: screens) {
-                    found = (rect, "imk_firstRect")
-                    break imk
-                }
-                // Some clients only answer a non-empty range query.
-                let charRange = NSRange(location: index, length: 1)
-                let firstChar = input.firstRect(forCharacterRange: charRange, actualRange: nil)
-                trace.append("firstRect1[\(index)]=\(NSStringFromRect(firstChar))")
-                if let rect = Self.usable(firstChar, screenFrames: screens) {
-                    found = (rect, "imk_firstRect1")
-                    break imk
-                }
-                var lineRect = NSRect.zero
-                _ = input.attributes(forCharacterIndex: index, lineHeightRectangle: &lineRect)
-                trace.append("attrs[\(index)]=\(NSStringFromRect(lineRect))")
-                if let rect = Self.usable(lineRect, screenFrames: screens) {
-                    found = (rect, "imk_attributes")
-                    break imk
+            // IMKTextInput's character index is relative to the inline (marked) session.
+            // Microtype never sets marked text, so index 0 means "the current selection"
+            // (Apple's documented behavior, also what Squirrel and fcitx5 query). Passing
+            // document offsets here returns data for unrelated positions, so always ask
+            // index 0 first.
+            var lineRect = NSRect.zero
+            _ = input.attributes(forCharacterIndex: 0, lineHeightRectangle: &lineRect)
+            trace.append("attrs0=\(NSStringFromRect(lineRect))")
+            if let rect = Self.usable(lineRect, screenFrames: screens) {
+                found = (rect, "imk_attributes")
+            }
+            if found == nil {
+                imk: for index in Self.candidateIndices(selected: selected) {
+                    let range = NSRange(location: index, length: 0)
+                    let first = input.firstRect(forCharacterRange: range, actualRange: nil)
+                    trace.append("firstRect[\(index)]=\(NSStringFromRect(first))")
+                    if let rect = Self.usable(first, screenFrames: screens) {
+                        found = (rect, "imk_firstRect")
+                        break imk
+                    }
+                    // Some clients only answer a non-empty range query.
+                    let charRange = NSRange(location: index, length: 1)
+                    let firstChar = input.firstRect(forCharacterRange: charRange, actualRange: nil)
+                    trace.append("firstRect1[\(index)]=\(NSStringFromRect(firstChar))")
+                    if let rect = Self.usable(firstChar, screenFrames: screens) {
+                        found = (rect, "imk_firstRect1")
+                        break imk
+                    }
                 }
             }
         } else {
