@@ -65,6 +65,11 @@ enum AppPlumbingTests {
                 expectEqual(NSStringFromSelector(menu.items[2].action!), "quitFromMenu:")
             },
 
+            TestCase("SettingsWindow.fiveTabsConfigured") {
+                expectEqual(SettingsWindowController.tabTitles, ["通用", "ASR", "LLM", "替换", "调试"])
+                expectEqual(SettingsWindowController.windowSize, NSSize(width: 560, height: 420))
+            },
+
             TestCase("SystemSettingsLinks.pointToExactPrivacyPanes") {
                 expectEqual(
                     SystemSettingsLinks.inputMonitoring,

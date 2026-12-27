@@ -21,7 +21,7 @@
 - [ ] `scripts/verify.sh` 全绿；`scripts/package.sh` 产出 `build/Microtype.dmg`。
 - [ ] 执行 `scripts/install-dev.sh`（或从 dmg 拖入 `/Applications`），确认 `~/Library/Input Methods/Microtype.app` 存在。
 - [ ] 系统设置 → 键盘 → 输入法 → 编辑 → 添加 **Microtype**（列表未出现则注销重登）。
-- [ ] 切到 Microtype 输入源，按 `v` 打开设置窗口：
+- [ ] 切到 Microtype 输入源，从输入法菜单打开设置窗口（并确认空闲输入 `v` 只输入字母、不会弹出设置）：
   - [ ] 常规页：触发键 `shift`、`hold_ms = 250`、提交键 `space`、取消键 `esc`。
   - [ ] ASR 页：填写 `base_url` / `model` / `api_key`，点"测试"成功。
   - [ ] 润色页：填写 `base_url` / `model` / `api_key`，点"测试"输出首 token / 总耗时 / 输入 / 输出。

@@ -7,7 +7,6 @@ enum SettingsWritebackTests {
 
     trigger = "shift" # 长按触发
     hold_ms = 250
-    settings_key = "v"
     commit_key = "space"
     cancel_key = "escape"
     silence_ms = 1200 # 停顿阈值
@@ -130,6 +129,18 @@ enum SettingsWritebackTests {
                 let parsed = ConfigCodec.parseGeneral(updated)
                 expectEqual(parsed.value?.language, "en")
                 expect(!parsed.issues.contains { $0.severity == .error })
+            },
+
+            TestCase("SettingsWriteback.legacySettingsKeyRemovedOnSave") {
+                let legacy = "trigger = \"shift\"\nsettings_key = \"v\"\nhold_ms = 250\n"
+                let old = ConfigCodec.parseGeneral(legacy).value!
+                var new = old
+                new.holdMs = 300
+                let updated = SettingsWriteback.updateGeneral(original: legacy, old: old, new: new)
+                expect(!updated.contains("settings_key"), "retired settings_key line is removed")
+                expect(updated.contains("hold_ms = 300"))
+                let parsed = ConfigCodec.parseGeneral(updated)
+                expect(parsed.issues.isEmpty, "no warnings after cleanup: \(parsed.issues)")
             },
 
             TestCase("SettingsWriteback.asrEscapesStringsAndRoundTrips") {

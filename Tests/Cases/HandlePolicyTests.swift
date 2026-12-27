@@ -40,15 +40,15 @@ enum HandlePolicyTests {
                 let keyUp = KeyEvent(kind: .keyUp, keyCode: KeyCode.a, characters: "a")
                 expectEqual(HandlePolicy.decide(event: keyUp, state: .recording, bindings: bindings), .passThrough)
             },
-            TestCase("HandlePolicy.settingsKeyOnlyBareInIdle") {
+            TestCase("HandlePolicy.bareVPassesThroughInIdle") {
                 let v = charEvent("v", keyCode: KeyCode.v)
-                expectEqual(HandlePolicy.decide(event: v, state: .idle, bindings: bindings), .openSettings)
+                expectEqual(HandlePolicy.decide(event: v, state: .idle, bindings: bindings), .passThrough)
                 let shifted = charEvent("V", keyCode: KeyCode.v, modifiers: [.shift])
                 expectEqual(HandlePolicy.decide(event: shifted, state: .idle, bindings: bindings), .passThrough)
                 let cmdV = charEvent("v", keyCode: KeyCode.v, modifiers: .command)
                 expectEqual(HandlePolicy.decide(event: cmdV, state: .idle, bindings: bindings), .passThrough)
                 expectEqual(HandlePolicy.decide(event: v, state: .recording, bindings: bindings), .consume, "v during recording is swallowed")
-                expectEqual(HandlePolicy.decide(event: v, state: .ready, bindings: bindings), .passThrough, "v in ready is not settings")
+                expectEqual(HandlePolicy.decide(event: v, state: .ready, bindings: bindings), .passThrough, "v in ready passes through")
             },
             TestCase("HandlePolicy.recordingSwallowsEverythingExceptEsc") {
                 let a = charEvent("a", keyCode: KeyCode.a)

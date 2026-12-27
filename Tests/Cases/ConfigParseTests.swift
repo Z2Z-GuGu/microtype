@@ -27,7 +27,6 @@ enum ConfigParseTests {
                 }
                 expectEqual(config.trigger, "shift")
                 expectEqual(config.holdMs, 250)
-                expectEqual(config.settingsKey, "v")
                 expectEqual(config.commitKey, "space")
                 expectEqual(config.cancelKey, "escape")
                 expectEqual(config.silenceMs, 1200)

@@ -185,7 +185,6 @@ enum TriggerSpec: Equatable, Sendable {
 /// Key bindings consumed by HandlePolicy; mapped from general.toml by ConfigManager.
 struct KeyBindings: Equatable, Sendable {
     var trigger: TriggerSpec = .modifier(.shift)
-    var settingsKey: String = "v"
     var commitKey: String = "space"
     var cancelKey: String = "escape"
     var retryKey: String = "r"

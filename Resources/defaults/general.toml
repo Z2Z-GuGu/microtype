@@ -5,8 +5,6 @@
 trigger = "shift"
 # 修饰键长按判定阈值（毫秒）；期间按下其他键则视为正常输入，不触发录音
 hold_ms = 250
-# 空闲时打开配置窗口的按键（要求无任何修饰键）
-settings_key = "v"
 # 待提交状态的提交键（固定支持 Space=提交润色文本 / Enter=提交原文）
 commit_key = "space"
 cancel_key = "escape"

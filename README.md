@@ -30,7 +30,7 @@ Because Microtype is the input method itself, key handling stays in one place. T
 - The panel keeps one header row in every state: microphone icon (switch input device), 8-segment level meter, and settings gear. Text grows up to 8 lines. Polished text is underlined in `#7BF1A8`; raw text shows a trailing `_`.
 - While the panel is still open, hold Shift again to record another sentence. Existing text is preserved and is not overwritten.
 - Recording lowers system output volume to 20% and restores it afterwards. Silence is filtered locally and is not sent to the ASR service.
-- When idle, press `v` (without modifiers) or choose "Microtype 设置…" from the input menu to open settings. "退出 Microtype" is in the same menu.
+- Open settings from the gear button in the preview panel, or via "Microtype 设置…" in the input menu. "退出 Microtype" is in the same menu.
 
 ### LLM modes
 
@@ -63,7 +63,7 @@ scripts/install-dev.sh    # copy to ~/Library/Input Methods/
 ```
 
 1. Open System Settings → Keyboard → Input Sources → Edit → `+` and add **Microtype** (listed under Chinese, Simplified). If it is not listed, close and reopen System Settings, or log out and back in.
-2. Switch to the Microtype input source, press `v`, and fill in the ASR and LLM settings. Use the Test buttons to verify them.
+2. Switch to the Microtype input source, open settings from the input menu, and fill in the ASR and LLM settings. Use the Test buttons to verify them.
 3. In the Debug page, request Microphone and Input Monitoring. If Input Monitoring does not list Microtype, add `~/Library/Input Methods/Microtype.app` with `+`. Return to the settings window and the permission status refreshes.
 4. Hold Shift, speak, release, and press Space.
 

@@ -20,7 +20,7 @@ First release.
 - TOML configuration (`general`, `asr`, `llm`, `replacements`, `debug`) generated on first run with `0600` permissions, hot-reloaded on save.
 - Literal and regex replacement rules in `replacements.toml`, run in `asr` and `llm` stages; literal targets are injected into the polish prompt as a dictionary.
 - Polish styles `natural`, `concise`, `formal`, `custom`, plus optional translation to a target language.
-- Settings window (open with `v` or from the input menu) with General, ASR, LLM, Replacements, and Debug pages; test buttons for ASR and LLM; audio input device dropdown; permission status with request buttons; paste support.
+- Settings window (open from the preview panel gear or the input menu) with General, ASR, LLM, Replacements, and Debug pages; test buttons for ASR and LLM; audio input device dropdown; permission status with request buttons; paste support.
 - Diagnostics: unified logging under `com.microtype.ime`, caret positioning trace in `~/Library/Logs/Microtype/caret.log`, optional redacted HTTP dumps, and per-stage timings in the panel.
 - Build and test scripts without an Xcode project: `build.sh`, `install-dev.sh`, `test.sh`, `selftest.sh`, `logcheck.sh`, `verify.sh`, `package.sh` (DMG).
 - Caps Lock switching back to ABC via `TICapsLockLanguageSwitchCapable` and the Simplified Chinese input mode definition.

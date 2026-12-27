@@ -31,7 +31,6 @@ enum ConfigFile: String, CaseIterable, Sendable {
 struct GeneralConfig: Equatable, Sendable {
     var trigger: String = "shift"
     var holdMs: Int = 250
-    var settingsKey: String = "v"
     var commitKey: String = "space"
     var cancelKey: String = "escape"
     var silenceMs: Int = 1200
@@ -44,7 +43,7 @@ struct GeneralConfig: Equatable, Sendable {
     var duckRampMs: Int = 500
 
     static let knownKeys: Set<String> = [
-        "trigger", "hold_ms", "settings_key", "commit_key", "cancel_key",
+        "trigger", "hold_ms", "commit_key", "cancel_key",
         "silence_ms", "silence_db", "max_duration_s", "input_device", "language",
         "partial_interval_ms", "duck_ratio", "duck_ramp_ms",
     ]
@@ -56,7 +55,6 @@ struct GeneralConfig: Equatable, Sendable {
     var bindings: KeyBindings {
         KeyBindings(
             trigger: triggerSpec,
-            settingsKey: settingsKey,
             commitKey: commitKey,
             cancelKey: cancelKey
         )

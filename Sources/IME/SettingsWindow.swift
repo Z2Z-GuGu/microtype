@@ -1,9 +1,9 @@
 import AppKit
 
-/// Settings window hosted inside the IME process (opened by the `settings_key`, default `v`).
+/// Settings window hosted inside the IME process (opened from the input menu or the panel gear).
 /// Five pages read the TOML files directly and write back minimal edits (order/comments kept).
 @MainActor
-final class SettingsWindowController: NSObject, SettingsPresenting, NSWindowDelegate {
+final class SettingsWindowController: NSObject, NSWindowDelegate {
     static let shared = SettingsWindowController()
 
     static let windowSize = NSSize(width: 560, height: 420)

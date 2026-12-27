@@ -12,7 +12,6 @@ enum IMEState: String, Equatable, Sendable {
 enum HandleAction: Equatable, Sendable {
     case passThrough
     case consume
-    case openSettings
     case triggerPressed
     case cancel
     case commitPolished
@@ -47,12 +46,6 @@ enum HandlePolicy {
 
         switch state {
         case .idle:
-            // Settings key requires a bare key press (no shift / command / control / option / fn / caps lock).
-            if event.modifiers.isEmpty,
-               let chars = event.lowerCharacters,
-               chars == bindings.settingsKey.lowercased() {
-                return .openSettings
-            }
             return .passThrough
 
         case .recording:

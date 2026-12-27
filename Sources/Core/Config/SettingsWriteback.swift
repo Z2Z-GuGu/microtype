@@ -37,9 +37,10 @@ enum SettingsWriteback {
 
     static func updateGeneral(original: String, old: GeneralConfig, new: GeneralConfig) -> String {
         var text = original
+        // Clean up the retired settings_key field while rewriting the file.
+        text = TomlEditor.removeValue(text, target: .top("settings_key"))
         write(&text, target: .top("trigger"), old: old.trigger, new: new.trigger)
         write(&text, target: .top("hold_ms"), old: old.holdMs, new: new.holdMs)
-        write(&text, target: .top("settings_key"), old: old.settingsKey, new: new.settingsKey)
         write(&text, target: .top("commit_key"), old: old.commitKey, new: new.commitKey)
         write(&text, target: .top("cancel_key"), old: old.cancelKey, new: new.cancelKey)
         write(&text, target: .top("silence_ms"), old: old.silenceMs, new: new.silenceMs)

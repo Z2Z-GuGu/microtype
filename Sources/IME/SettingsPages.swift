@@ -22,7 +22,6 @@ final class GeneralPageController: NSObject, SettingsPageController {
 
     private let triggerPopup: NSPopUpButton
     private let holdField: NSTextField
-    private let settingsKeyField: NSTextField
     private let commitKeyField: NSTextField
     private let cancelKeyField: NSTextField
     private let silenceMsField: NSTextField
@@ -39,12 +38,11 @@ final class GeneralPageController: NSObject, SettingsPageController {
     override init() {
         triggerPopup = form.popup(allTriggerOptions, selected: "shift", x: 140, y: 16, width: 150)
         holdField = form.field("250", x: 140, y: 48, width: 100)
-        settingsKeyField = form.field("v", x: 140, y: 80, width: 100)
-        commitKeyField = form.field("space", x: 140, y: 112, width: 100)
-        cancelKeyField = form.field("escape", x: 140, y: 144, width: 100)
-        silenceMsField = form.field("1200", x: 140, y: 176, width: 100)
-        silenceDbField = form.field("-45", x: 140, y: 208, width: 100)
-        maxDurationField = form.field("60", x: 140, y: 240, width: 100)
+        commitKeyField = form.field("space", x: 140, y: 80, width: 100)
+        cancelKeyField = form.field("escape", x: 140, y: 112, width: 100)
+        silenceMsField = form.field("1200", x: 140, y: 144, width: 100)
+        silenceDbField = form.field("-45", x: 140, y: 176, width: 100)
+        maxDurationField = form.field("60", x: 140, y: 208, width: 100)
 
         inputDevicePopup = form.popup([], selected: "", x: 420, y: 14, width: 100)
         languageField = form.field("zh", x: 420, y: 48, width: 100)
@@ -55,12 +53,11 @@ final class GeneralPageController: NSObject, SettingsPageController {
         super.init()
         form.label("触发键", x: 16, y: 19, width: 116)
         form.label("长按阈值 (ms)", x: 16, y: 51, width: 116)
-        form.label("设置键", x: 16, y: 83, width: 116)
-        form.label("提交键", x: 16, y: 115, width: 116)
-        form.label("取消键", x: 16, y: 147, width: 116)
-        form.label("静音阈值 (ms)", x: 16, y: 179, width: 116)
-        form.label("静音门限 (dBFS)", x: 16, y: 211, width: 116)
-        form.label("最长录音 (s)", x: 16, y: 243, width: 116)
+        form.label("提交键", x: 16, y: 83, width: 116)
+        form.label("取消键", x: 16, y: 115, width: 116)
+        form.label("静音阈值 (ms)", x: 16, y: 147, width: 116)
+        form.label("静音门限 (dBFS)", x: 16, y: 179, width: 116)
+        form.label("最长录音 (s)", x: 16, y: 211, width: 116)
 
         form.label("输入设备", x: 292, y: 19, width: 120)
         form.label("识别语言", x: 292, y: 51, width: 120)
@@ -82,7 +79,6 @@ final class GeneralPageController: NSObject, SettingsPageController {
             triggerPopup.selectItem(at: index)
         }
         holdField.stringValue = String(g.holdMs)
-        settingsKeyField.stringValue = g.settingsKey
         commitKeyField.stringValue = g.commitKey
         cancelKeyField.stringValue = g.cancelKey
         silenceMsField.stringValue = String(g.silenceMs)
@@ -100,8 +96,6 @@ final class GeneralPageController: NSObject, SettingsPageController {
         var config = GeneralConfig()
         config.trigger = triggerPopup.titleOfSelectedItem ?? "shift"
         config.holdMs = try requireInt(holdField, "长按阈值", min: 20, max: 5_000)
-        config.settingsKey = settingsKeyField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !config.settingsKey.isEmpty else { throw SettingsValidationError(message: "设置键不能为空") }
         config.commitKey = commitKeyField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         config.cancelKey = cancelKeyField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         config.silenceMs = try requireInt(silenceMsField, "静音阈值", min: 0, max: 60_000)

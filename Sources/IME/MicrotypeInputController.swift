@@ -30,9 +30,6 @@ final class MicrotypeInputController: IMKInputController {
                     return true
                 }
                 return false
-            case .openSettings:
-                SettingsWindowController.shared.showSettings()
-                return true
             case .triggerPressed:
                 runtime.pipeline.triggerPressed()
                 return true

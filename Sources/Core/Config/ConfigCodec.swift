@@ -111,7 +111,6 @@ enum ConfigCodec {
             var config = GeneralConfig()
             config.trigger = reader.string("trigger", default: config.trigger)
             config.holdMs = reader.int("hold_ms", default: config.holdMs)
-            config.settingsKey = reader.string("settings_key", default: config.settingsKey)
             config.commitKey = reader.string("commit_key", default: config.commitKey)
             config.cancelKey = reader.string("cancel_key", default: config.cancelKey)
             config.silenceMs = reader.int("silence_ms", default: config.silenceMs)
@@ -132,10 +131,6 @@ enum ConfigCodec {
             if config.holdMs < 0 {
                 issues.append(self.issue(file, "hold_ms", "hold_ms 不能为负，已回退为 250"))
                 config.holdMs = 250
-            }
-            if config.settingsKey.isEmpty {
-                issues.append(self.issue(file, "settings_key", "settings_key 不能为空，已回退为 v"))
-                config.settingsKey = "v"
             }
             if config.silenceMs <= 0 {
                 issues.append(self.issue(file, "silence_ms", "silence_ms 必须大于 0，已回退为 1200"))
