@@ -33,6 +33,7 @@ Issues found during development and fixed before the first release:
 - Main-thread stalls and input-switching lag during recording. All CoreAudio, volume ducking, WAV assembly, and silence detection work moved off the main thread.
 - Preview panel invisible in full-screen apps, or anchored to the app's top-left corner instead of the caret. The panel now uses a non-activating `screenSaver`-level window and validates caret rectangles (rejecting degenerate rects and cross-checking with Accessibility when the caret is at offset 0).
 - Esc failing to cancel the panel in apps with their own Esc shortcut, and error panels becoming unclosable. Added a global Esc fallback.
+- A slow Shift+letter (past the 250 ms hold threshold) started recording and swallowed the letter. A printable character pressed during recording, transcription, or polishing now cancels the pending dictation and is delivered to the app, so Shift+letter types an uppercase letter.
 - Re-recording while a panel was open deleting the previous text; earlier text is now kept as a prefix and new text is appended.
 - The panel header row hiding after Shift was released; it now stays visible in every state.
 - Hallucinated fillers on silent audio (such as repeated "没有"); silent recordings are no longer sent to ASR.

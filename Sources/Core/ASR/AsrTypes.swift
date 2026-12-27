@@ -37,9 +37,9 @@ enum AsrError: Error, Equatable, Sendable {
 
     var userMessage: String {
         switch self {
-        case .notConfigured: return "ASR 未配置：按 v 打开设置填写服务"
-        case .invalidURL: return "ASR 地址无效：按 v 打开设置"
-        case .unauthorized: return "ASR 鉴权失败：按 v 打开设置"
+        case .notConfigured: return "ASR 未配置：请在设置中填写服务"
+        case .invalidURL: return "ASR 地址无效：请在设置中修改"
+        case .unauthorized: return "ASR 鉴权失败：请在设置中检查"
         case .http(let status): return "ASR 请求失败（HTTP \(status)）"
         case .timeout: return "ASR 请求超时"
         case .network: return "ASR 网络错误"

@@ -47,18 +47,37 @@ enum HandlePolicyTests {
                 expectEqual(HandlePolicy.decide(event: shifted, state: .idle, bindings: bindings), .passThrough)
                 let cmdV = charEvent("v", keyCode: KeyCode.v, modifiers: .command)
                 expectEqual(HandlePolicy.decide(event: cmdV, state: .idle, bindings: bindings), .passThrough)
-                expectEqual(HandlePolicy.decide(event: v, state: .recording, bindings: bindings), .consume, "v during recording is swallowed")
+                expectEqual(HandlePolicy.decide(event: v, state: .recording, bindings: bindings), .cancelAndPassThrough, "v during recording cancels and types")
                 expectEqual(HandlePolicy.decide(event: v, state: .ready, bindings: bindings), .passThrough, "v in ready passes through")
             },
-            TestCase("HandlePolicy.recordingSwallowsEverythingExceptEsc") {
+            TestCase("HandlePolicy.recordingTypingCharacterCancelsAndPassesThrough") {
                 let a = charEvent("a", keyCode: KeyCode.a)
+                let shiftedA = charEvent("A", keyCode: KeyCode.a, modifiers: [.shift])
+                let bang = charEvent("!", keyCode: KeyCode.one, modifiers: [.shift])
                 let space = charEvent(" ", keyCode: KeyCode.space)
                 let ret = charEvent("\r", keyCode: KeyCode.returnKey)
                 let esc = charEvent("\u{1b}", keyCode: KeyCode.escape)
-                expectEqual(HandlePolicy.decide(event: a, state: .recording, bindings: bindings), .consume)
+                let arrow = KeyEvent(keyCode: KeyCode.leftArrow, characters: "\u{F702}")
+                let del = KeyEvent(keyCode: KeyCode.delete, characters: "\u{7F}")
+                expectEqual(HandlePolicy.decide(event: a, state: .recording, bindings: bindings), .cancelAndPassThrough)
+                expectEqual(HandlePolicy.decide(event: shiftedA, state: .recording, bindings: bindings), .cancelAndPassThrough, "slow Shift+A types A")
+                expectEqual(HandlePolicy.decide(event: bang, state: .recording, bindings: bindings), .cancelAndPassThrough)
                 expectEqual(HandlePolicy.decide(event: space, state: .recording, bindings: bindings), .commitPartial)
                 expectEqual(HandlePolicy.decide(event: ret, state: .recording, bindings: bindings), .consume)
                 expectEqual(HandlePolicy.decide(event: esc, state: .recording, bindings: bindings), .cancel)
+                expectEqual(HandlePolicy.decide(event: arrow, state: .recording, bindings: bindings), .consume)
+                expectEqual(HandlePolicy.decide(event: del, state: .recording, bindings: bindings), .consume)
+            },
+            TestCase("HandlePolicy.typingCharacterCancelsTranscribingAndPolishing") {
+                let a = charEvent("a", keyCode: KeyCode.a)
+                let shiftedA = charEvent("A", keyCode: KeyCode.a, modifiers: [.shift])
+                let arrow = KeyEvent(keyCode: KeyCode.leftArrow, characters: "\u{F702}")
+                expectEqual(HandlePolicy.decide(event: a, state: .transcribing, bindings: bindings), .cancelAndPassThrough)
+                expectEqual(HandlePolicy.decide(event: shiftedA, state: .transcribing, bindings: bindings), .cancelAndPassThrough)
+                expectEqual(HandlePolicy.decide(event: arrow, state: .transcribing, bindings: bindings), .consume)
+                expectEqual(HandlePolicy.decide(event: a, state: .polishing, bindings: bindings), .cancelAndPassThrough)
+                expectEqual(HandlePolicy.decide(event: shiftedA, state: .polishing, bindings: bindings), .cancelAndPassThrough)
+                expectEqual(HandlePolicy.decide(event: arrow, state: .polishing, bindings: bindings), .consume)
             },
             TestCase("HandlePolicy.repeatSpaceDuringRecordingIsSwallowed") {
                 let repeatSpace = KeyEvent(kind: .keyDown, keyCode: KeyCode.space, characters: " ", modifiers: [.shift], isRepeat: true)
@@ -81,7 +100,7 @@ enum HandlePolicyTests {
                 let r = charEvent("r", keyCode: KeyCode.r)
                 let esc = charEvent("\u{1b}", keyCode: KeyCode.escape)
                 expectEqual(HandlePolicy.decide(event: r, state: .failed, bindings: bindings), .retry)
-                expectEqual(HandlePolicy.decide(event: r, state: .recording, bindings: bindings), .consume)
+                expectEqual(HandlePolicy.decide(event: r, state: .recording, bindings: bindings), .cancelAndPassThrough)
                 expectEqual(HandlePolicy.decide(event: esc, state: .failed, bindings: bindings), .cancel)
             },
             TestCase("HandlePolicy.polishingSpaceCommitsEarlyRaw") {
@@ -89,7 +108,7 @@ enum HandlePolicyTests {
                 let ret = charEvent("\r", keyCode: KeyCode.returnKey)
                 expectEqual(HandlePolicy.decide(event: space, state: .polishing, bindings: bindings), .commitEarlyRaw)
                 expectEqual(HandlePolicy.decide(event: ret, state: .polishing, bindings: bindings), .commitEarlyRaw)
-                expectEqual(HandlePolicy.decide(event: charEvent("a", keyCode: KeyCode.a), state: .polishing, bindings: bindings), .consume)
+                expectEqual(HandlePolicy.decide(event: charEvent("a", keyCode: KeyCode.a), state: .polishing, bindings: bindings), .cancelAndPassThrough)
                 expectEqual(HandlePolicy.decide(event: space, state: .transcribing, bindings: bindings), .consume)
             },
             TestCase("HandlePolicy.regularTriggerToggle") {

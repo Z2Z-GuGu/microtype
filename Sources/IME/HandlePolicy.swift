@@ -18,6 +18,7 @@ enum HandleAction: Equatable, Sendable {
     case commitRaw
     case commitEarlyRaw
     case commitPartial
+    case cancelAndPassThrough
     case retry
 }
 
@@ -49,18 +50,23 @@ enum HandlePolicy {
             return .passThrough
 
         case .recording:
+            // A printable character means the user is typing (e.g. a slow Shift+letter):
+            // cancel the recording and let the character reach the application.
+            if event.isTypingCharacter { return .cancelAndPassThrough }
             // Space commits the LLM-polished prefix (or all raw text when nothing is ready yet);
-            // everything else is swallowed so typing does not interrupt dictation.
+            // other non-text keys are swallowed so they do not interrupt dictation.
             if event.isSpace && !event.isRepeat { return .commitPartial }
             return .consume
 
         case .transcribing:
-            // No result yet: swallow printable keys, ignore repeats.
+            // A printable character cancels the pending result and types normally.
+            if event.isTypingCharacter { return .cancelAndPassThrough }
             return .consume
 
         case .polishing:
             // ASR text is available; Space/Enter commits raw text immediately and cancels polishing.
             if event.isSpace || event.isReturn { return .commitEarlyRaw }
+            if event.isTypingCharacter { return .cancelAndPassThrough }
             return .consume
 
         case .ready:

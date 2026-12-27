@@ -25,7 +25,7 @@ Because Microtype is the input method itself, key handling stays in one place. T
 
 ## Usage
 
-- Hold Shift for 250 ms to start recording. A small panel appears at the caret. If another key is pressed before the threshold, the hold is cancelled, preserving normal Shift+key capitalization.
+- Hold Shift for 250 ms to start recording. A small panel appears at the caret. If another key is pressed before the threshold, the hold is cancelled, preserving normal Shift+key capitalization. If a printable character is pressed after recording has started (or while transcribing/polishing), the pending dictation is cancelled and the character is typed normally, so a slow Shift+letter still produces an uppercase letter.
 - Release Shift to transcribe. Press Space to insert the polished text, Enter to insert the raw ASR text, or Esc to cancel. Esc also has a global event-listener fallback, so it works in apps that define their own Esc shortcut and on error panels.
 - The panel keeps one header row in every state: microphone icon (switch input device), 8-segment level meter, and settings gear. Text grows up to 8 lines. Polished text is underlined in `#7BF1A8`; raw text shows a trailing `_`.
 - While the panel is still open, hold Shift again to record another sentence. Existing text is preserved and is not overwritten.

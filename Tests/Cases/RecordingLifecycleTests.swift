@@ -41,6 +41,21 @@ enum RecordingLifecycleTests {
                 expectEqual(h.pipeline.finalText, "")
             },
 
+            TestCase("Lifecycle.cancelForTypingDuringRecordingStopsAudioAndDucker") {
+                let h = PipelineHarness(asr: FakeAsr.returning("不应到达"))
+                h.pipeline.triggerPressed()
+                expect(h.audio.running)
+                expect(h.ducker.active)
+                h.pipeline.cancelForTyping()
+                expectEqual(h.pipeline.state, .idle)
+                expect(!h.audio.running)
+                expectEqual(h.audio.cancelCount, 1)
+                expect(!h.ducker.active)
+                expectEqual(h.panel.last, .hide)
+                await drainMainActor(rounds: 5)
+                expectEqual(h.client.inserted, [], "typing cancellation never inserts dictation")
+            },
+
             TestCase("Lifecycle.escapeCancelDuringTranscribingAndPolishingLeavesNothingActive") {
                 let asr = FakeAsr { _, _, _ in
                     try? await Task.sleep(nanoseconds: 60_000_000_000)
@@ -146,7 +161,7 @@ enum RecordingLifecycleTests {
                 expect(!h.ducker.active)
                 expectEqual(h.ducker.starts.count, 0)
                 expectEqual(h.ducker.stopCount, 0)
-                expectEqual(h.panel.lastError?.message, "没有可用的音频输入设备，按 v 打开设置授权")
+                expectEqual(h.panel.lastError?.message, "没有可用的音频输入设备，请从菜单打开设置授权")
             },
 
             TestCase("Lifecycle.newRecordingFromReadyStartsFreshSession") {

@@ -36,6 +36,9 @@ final class MicrotypeInputController: IMKInputController {
             case .cancel:
                 runtime.pipeline.cancel()
                 return true
+            case .cancelAndPassThrough:
+                runtime.pipeline.cancelForTyping()
+                return false
             case .commitPolished:
                 runtime.pipeline.commitPolished()
                 return true

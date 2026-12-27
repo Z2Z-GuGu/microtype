@@ -189,7 +189,7 @@ final class VoicePipeline {
             let message = (error as? AudioCaptureError)?.errorDescription ?? "无法开始录音"
             Log.shared.event(.error, .ime, "recording_start_failed", fields: [("error", message)])
             _ = machine.transition(.cancel)
-            deps.panel.showError(message: "\(message)，按 v 打开设置授权", canRetry: false, timings: timings())
+            deps.panel.showError(message: "\(message)，请从菜单打开设置授权", canRetry: false, timings: timings())
             return
         }
 
@@ -208,7 +208,7 @@ final class VoicePipeline {
         Log.shared.event(.error, .ime, "recording_start_failed", fields: [("error", message)])
         cancelActiveWork(keepDucker: false)
         _ = machine.transition(.cancel)
-        deps.panel.showError(message: "\(message)，按 v 打开设置授权", canRetry: false, timings: timings())
+        deps.panel.showError(message: "\(message)，请从菜单打开设置授权", canRetry: false, timings: timings())
     }
 
     // MARK: Incremental pseudo-streaming (partial preview)
@@ -909,12 +909,22 @@ final class VoicePipeline {
 
     /// Esc: discard recording/result/requests and restore volume.
     func cancel() {
+        cancel(logEvent: "cancelled")
+    }
+
+    /// A printable key was pressed while recording/transcribing/polishing: discard the
+    /// pending dictation so the key can be delivered to the application as normal typing.
+    func cancelForTyping() {
+        cancel(logEvent: "cancelled_for_typing")
+    }
+
+    private func cancel(logEvent: String) {
         let previous = machine.state
         cancelActiveWork(keepDucker: false)
         _ = machine.transition(.cancel)
         deps.panel.hide()
         clearSession()
-        Log.shared.event(.info, .ime, "cancelled", fields: [("state", previous.rawValue)])
+        Log.shared.event(.info, .ime, logEvent, fields: [("state", previous.rawValue)])
     }
 
     /// Input source deactivated: cancel recording, drop any pending result, hide panel, stop requests.

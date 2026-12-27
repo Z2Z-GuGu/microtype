@@ -135,6 +135,17 @@ struct KeyEvent: Sendable, Equatable {
     var isReturn: Bool {
         keyCode == KeyCode.returnKey || keyCode == KeyCode.keypadEnter || characters == "\r" || characters == "\n"
     }
+
+    /// A printable character key (letter, digit, punctuation) that types text.
+    /// Space, Escape, Return, Tab, Delete, arrow and function keys are excluded.
+    var isTypingCharacter: Bool {
+        guard !isEscape, !isSpace, !isReturn, let characters, !characters.isEmpty else { return false }
+        return characters.unicodeScalars.allSatisfy { scalar in
+            if CharacterSet.controlCharacters.contains(scalar) { return false }
+            if (0xE000...0xF8FF).contains(scalar.value) { return false } // NSEvent function-key range
+            return true
+        }
+    }
 }
 
 enum ModifierTrigger: String, Sendable, Equatable {

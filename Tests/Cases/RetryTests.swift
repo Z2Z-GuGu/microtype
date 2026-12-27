@@ -79,8 +79,8 @@ enum RetryTests {
 
             TestCase("Retry.nonRetryableErrorsNeverOfferManualRetry") {
                 let cases: [(FakeHttpTransport, String)] = [
-                    (.status(401), "ASR 鉴权失败：按 v 打开设置"),
-                    (.status(403), "ASR 鉴权失败：按 v 打开设置"),
+                    (.status(401), "ASR 鉴权失败：请在设置中检查"),
+                    (.status(403), "ASR 鉴权失败：请在设置中检查"),
                     (.status(500), "ASR 请求失败（HTTP 500）"),
                     (.json("   "), "没有识别到语音"),
                     (.ok("not json"), "ASR 响应格式错误"),

@@ -78,8 +78,8 @@ enum FinalFlowTests {
                 await h.pipeline.waitForCurrentWork()
                 expectEqual(transport.requests.count, 1, "401 must not be auto-retried")
                 expectEqual(h.pipeline.state, .failed)
-                expectEqual(h.pipeline.lastFailureMessage, "ASR 鉴权失败：按 v 打开设置")
-                expectEqual(h.panel.lastError?.message, "ASR 鉴权失败：按 v 打开设置")
+                expectEqual(h.pipeline.lastFailureMessage, "ASR 鉴权失败：请在设置中检查")
+                expectEqual(h.panel.lastError?.message, "ASR 鉴权失败：请在设置中检查")
                 expectEqual(h.panel.lastError?.canRetry, false)
                 expectEqual(h.pipeline.canRetryFromFailed, false)
 
@@ -256,7 +256,7 @@ enum FinalFlowTests {
                 expectEqual(h.pipeline.state, .idle)
                 expectEqual(h.ducker.starts.count, 0)
                 expectEqual(h.ducker.stopCount, 0, "no duck session was started")
-                expectEqual(h.panel.lastError?.message, "没有麦克风权限，按 v 打开设置授权")
+                expectEqual(h.panel.lastError?.message, "没有麦克风权限，请从菜单打开设置授权")
                 expectEqual(h.panel.lastError?.canRetry, false)
                 expectEqual(transport.requests.count, 0)
             },
