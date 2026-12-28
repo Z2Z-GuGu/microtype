@@ -114,6 +114,8 @@ final class AppRuntime {
                 self.pipeline.triggerPressed()
             case .holdEnded:
                 self.pipeline.triggerReleased()
+            case .holdCancelled:
+                self.pipeline.cancelForScroll()
             case .togglePressed:
                 self.refreshClientFromActiveController()
                 self.pipeline.triggerPressed()

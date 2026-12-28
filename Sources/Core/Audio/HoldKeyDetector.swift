@@ -4,12 +4,15 @@ enum HoldEvent: Equatable, Sendable {
     case holdBegan
     case holdEnded
     case togglePressed
+    /// The user scrolled while holding the trigger after recording began; cancel it.
+    case holdCancelled
 }
 
 /// Pure hold/toggle detector for modifier triggers.
 /// - `.hold`: trigger held for `holdMs` with no other key pressed → `holdBegan`;
-///   trigger release → `holdEnded`. Any other key/modifier during the pre-threshold window
-///   cancels the pending hold (`Shift+A` types a capital A, never records).
+///   trigger release → `holdEnded`. Any other key/modifier/scroll during the pre-threshold
+///   window cancels the pending hold (`Shift+A` types a capital A, never records). Scrolling
+///   after `holdBegan` (e.g. Shift+wheel for horizontal scrolling) emits `holdCancelled`.
 /// - `.toggle`: every trigger press emits `togglePressed` (degraded two-stage mode).
 struct HoldKeyDetector: Sendable {
     enum Mode: Sendable, Equatable {
@@ -104,6 +107,22 @@ struct HoldKeyDetector: Sendable {
     }
 
     mutating func handleKeyUp(keyCode: UInt16, at nowMs: Double) -> [HoldEvent] {
+        return []
+    }
+
+    /// Shift+scroll is commonly used for horizontal scrolling in browsers and spreadsheets;
+    /// it must not start or keep a dictation session.
+    mutating func handleScroll(at nowMs: Double) -> [HoldEvent] {
+        guard isModifierTrigger, mode == .hold else { return [] }
+        if pendingSince != nil {
+            pendingSince = nil
+            return []
+        }
+        if holding {
+            holding = false
+            pendingSince = nil
+            return [.holdCancelled]
+        }
         return []
     }
 

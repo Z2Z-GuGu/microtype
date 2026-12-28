@@ -918,6 +918,17 @@ final class VoicePipeline {
         cancel(logEvent: "cancelled_for_typing")
     }
 
+    /// The user scrolled while holding the trigger (Shift+wheel horizontal scrolling):
+    /// discard any active dictation without affecting a finished preview panel.
+    func cancelForScroll() {
+        switch machine.state {
+        case .recording, .transcribing, .polishing:
+            cancel(logEvent: "cancelled_for_scroll")
+        case .idle, .ready, .failed:
+            break
+        }
+    }
+
     private func cancel(logEvent: String) {
         let previous = machine.state
         cancelActiveWork(keepDucker: false)

@@ -120,6 +120,8 @@ final class HoldTapEngine: @unchecked Sendable {
         case .keyUp:
             let keyCode = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
             events = detector.handleKeyUp(keyCode: keyCode, at: now)
+        case .scrollWheel:
+            events = detector.handleScroll(at: now)
         default:
             break
         }
@@ -205,6 +207,7 @@ final class HoldKeyMonitor {
         let mask: CGEventMask = (1 << CGEventType.flagsChanged.rawValue)
             | (1 << CGEventType.keyDown.rawValue)
             | (1 << CGEventType.keyUp.rawValue)
+            | (1 << CGEventType.scrollWheel.rawValue)
         let userInfo = Unmanaged.passUnretained(newEngine).toOpaque()
         let callback: CGEventTapCallBack = { _, type, event, userInfo in
             if let userInfo {

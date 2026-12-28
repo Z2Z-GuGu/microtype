@@ -56,6 +56,32 @@ enum RecordingLifecycleTests {
                 expectEqual(h.client.inserted, [], "typing cancellation never inserts dictation")
             },
 
+            TestCase("Lifecycle.cancelForScrollDuringRecordingStopsAudioAndDucker") {
+                let h = PipelineHarness(asr: FakeAsr.returning("不应到达"))
+                h.pipeline.triggerPressed()
+                expect(h.audio.running)
+                expect(h.ducker.active)
+                h.pipeline.cancelForScroll()
+                expectEqual(h.pipeline.state, .idle)
+                expect(!h.audio.running)
+                expectEqual(h.audio.cancelCount, 1)
+                expect(!h.ducker.active)
+                expectEqual(h.panel.last, .hide)
+                await drainMainActor(rounds: 5)
+                expectEqual(h.client.inserted, [])
+            },
+
+            TestCase("Lifecycle.cancelForScrollKeepsReadyPreview") {
+                let h = PipelineHarness(asr: FakeAsr.returning("待提交"), config: { $0.llm.enabled = false })
+                h.recordAndRelease()
+                await h.pipeline.waitForCurrentWork()
+                expectEqual(h.pipeline.state, .ready)
+                let eventsBefore = h.panel.events.count
+                h.pipeline.cancelForScroll()
+                expectEqual(h.pipeline.state, .ready, "scrolling must not dismiss a finished preview")
+                expectEqual(h.panel.events.count, eventsBefore)
+            },
+
             TestCase("Lifecycle.escapeCancelDuringTranscribingAndPolishingLeavesNothingActive") {
                 let asr = FakeAsr { _, _, _ in
                     try? await Task.sleep(nanoseconds: 60_000_000_000)

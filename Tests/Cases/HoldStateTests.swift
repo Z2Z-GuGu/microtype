@@ -47,6 +47,38 @@ enum HoldStateTests {
                 expectEqual(d.advance(to: 500), [])
                 expectEqual(d.handleFlagsChanged(modifiers: [], keyCode: KeyCode.leftShift, at: 600), [.holdEnded])
             },
+            TestCase("HoldState.shiftPlusScrollBeforeThresholdNeverTriggers") {
+                var d = HoldKeyDetector(trigger: shift, holdMs: 250)
+                _ = d.handleFlagsChanged(modifiers: [.shift], keyCode: KeyCode.leftShift, at: 0)
+                expectEqual(d.handleScroll(at: 100), [])
+                expectEqual(d.advance(to: 400), [], "Shift+scroll must not start recording")
+                expectEqual(d.handleScroll(at: 420), [])
+                expectEqual(d.handleFlagsChanged(modifiers: [], keyCode: KeyCode.leftShift, at: 500), [])
+                // A later real hold still works.
+                _ = d.handleFlagsChanged(modifiers: [.shift], keyCode: KeyCode.leftShift, at: 600)
+                expectEqual(d.advance(to: 850), [.holdBegan])
+                expectEqual(d.handleFlagsChanged(modifiers: [], keyCode: KeyCode.leftShift, at: 900), [.holdEnded])
+            },
+            TestCase("HoldState.scrollAfterThresholdCancelsHold") {
+                var d = HoldKeyDetector(trigger: shift, holdMs: 250)
+                _ = d.handleFlagsChanged(modifiers: [.shift], keyCode: KeyCode.leftShift, at: 0)
+                expectEqual(d.advance(to: 250), [.holdBegan])
+                expectEqual(d.handleScroll(at: 300), [.holdCancelled])
+                expectEqual(d.holding, false)
+                expectEqual(d.handleScroll(at: 320), [], "continuous scrolling cancels only once")
+                expectEqual(d.advance(to: 500), [])
+                expectEqual(d.handleFlagsChanged(modifiers: [], keyCode: KeyCode.leftShift, at: 600), [], "release after scroll cancel is a plain Shift tap")
+                // Next hold after releasing works normally.
+                _ = d.handleFlagsChanged(modifiers: [.shift], keyCode: KeyCode.leftShift, at: 700)
+                expectEqual(d.advance(to: 950), [.holdBegan])
+            },
+            TestCase("HoldState.scrollIgnoredInToggleAndRegularModes") {
+                var toggle = HoldKeyDetector(trigger: shift, holdMs: 250, mode: .toggle)
+                _ = toggle.handleFlagsChanged(modifiers: [.shift], keyCode: KeyCode.leftShift, at: 0)
+                expectEqual(toggle.handleScroll(at: 100), [])
+                var regular = HoldKeyDetector(trigger: .regular(keyCode: KeyCode.f5, name: "f5"), holdMs: 250)
+                expectEqual(regular.handleScroll(at: 100), [])
+            },
             TestCase("HoldState.otherModifierDuringPendingCancels") {
                 var d = HoldKeyDetector(trigger: shift, holdMs: 250)
                 _ = d.handleFlagsChanged(modifiers: [.shift], keyCode: KeyCode.leftShift, at: 0)
